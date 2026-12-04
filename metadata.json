@@ -1,0 +1,6 @@
+{
+  "name": "সদয়",
+  "description": "অফলাইন-ফার্স্ট সেলস অর্ডার, দোকান, পণ্য, রুট, বাকি হিসাব ও পিডিএফ মেমো ম্যানেজমেন্ট অ্যাপ।",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
