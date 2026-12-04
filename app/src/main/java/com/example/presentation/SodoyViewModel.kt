@@ -197,9 +197,14 @@ class SodoyViewModel(
         _uiEvents.emit(UiEvent.ShowMessage("দোকানের রুট ${routeDay.banglaName}-এ পরিবর্তন হয়েছে"))
     }
 
-    // --- Product Operations ---
+    // --- Product Operations (Admin Only) ---
 
     fun saveProduct(product: ProductEntity, onSuccess: (Long) -> Unit = {}) = viewModelScope.launch {
+        if (!adminSecurity.checkSessionValid()) {
+            _uiEvents.emit(UiEvent.ShowMessage("পণ্য যোগ বা এডিট করতে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
+            return@launch
+        }
+        adminSecurity.recordActivity()
         repository.saveProduct(product)
             .onSuccess { id ->
                 _uiEvents.emit(UiEvent.ShowMessage("পণ্যের তথ্য সংরক্ষিত হয়েছে"))
@@ -210,7 +215,39 @@ class SodoyViewModel(
             }
     }
 
+    fun updateProductPrice(
+        productId: Long,
+        newPrice: Double,
+        newDiscountPercent: Double
+    ) = viewModelScope.launch {
+        if (!adminSecurity.checkSessionValid()) {
+            _uiEvents.emit(UiEvent.ShowMessage("পণ্যের দাম পরিবর্তন করতে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
+            return@launch
+        }
+        adminSecurity.recordActivity()
+        val existing = products.value.firstOrNull { it.id == productId }
+        if (existing == null) {
+            _uiEvents.emit(UiEvent.ShowMessage("পণ্যটি পাওয়া যায়নি", isError = true))
+            return@launch
+        }
+        repository.saveProduct(
+            existing.copy(
+                price = newPrice,
+                discountPercent = newDiscountPercent
+            )
+        ).onSuccess {
+            _uiEvents.emit(UiEvent.ShowMessage("পণ্যের দাম আপডেট হয়েছে"))
+        }.onFailure { e ->
+            _uiEvents.emit(UiEvent.ShowMessage(e.message ?: "দাম আপডেট ব্যর্থ", isError = true))
+        }
+    }
+
     fun deleteProduct(product: ProductEntity, onSuccess: () -> Unit = {}) = viewModelScope.launch {
+        if (!adminSecurity.checkSessionValid()) {
+            _uiEvents.emit(UiEvent.ShowMessage("পণ্য মুছতে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
+            return@launch
+        }
+        adminSecurity.recordActivity()
         repository.deleteProduct(product)
             .onSuccess {
                 _uiEvents.emit(UiEvent.ShowMessage("পণ্য মুছে ফেলা হয়েছে"))
@@ -223,6 +260,11 @@ class SodoyViewModel(
 
     fun adjustStock(productId: Long, delta: Int, reason: String = "MANUAL_ADJUSTMENT", note: String = "") =
         viewModelScope.launch {
+            if (!adminSecurity.checkSessionValid()) {
+                _uiEvents.emit(UiEvent.ShowMessage("স্টক পরিবর্তন করতে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
+                return@launch
+            }
+            adminSecurity.recordActivity()
             repository.adjustProductStock(productId, delta, reason, note.ifBlank { "স্টক আপডেট" })
                 .onSuccess { newStock ->
                     _uiEvents.emit(UiEvent.ShowMessage("স্টক আপডেট হয়েছে (বর্তমান: $newStock)"))

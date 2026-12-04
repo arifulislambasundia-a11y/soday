@@ -28,7 +28,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -56,10 +59,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.entity.ProductEntity
 import com.example.presentation.SodoyViewModel
 import com.example.ui.components.CameraXCaptureDialog
@@ -81,7 +88,23 @@ fun ProductFormScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val adminUnlocked by viewModel.adminUnlocked.collectAsStateWithLifecycle()
     val isEdit = productId != null && productId > 0 && existingProduct != null
+
+    LaunchedEffect(Unit) {
+        viewModel.adminSecurity.checkSessionValid()
+    }
+
+    BackHandler { onBack() }
+
+    if (!adminUnlocked) {
+        AdminProductLockGate(
+            isEdit = productId != null && productId > 0,
+            onVerify = { input -> viewModel.verifyAdminPassword(input) },
+            onBack = onBack
+        )
+        return
+    }
 
     var initializedForId by rememberSaveable { mutableStateOf<Long?>(null) }
     var name by rememberSaveable { mutableStateOf("") }
@@ -181,8 +204,6 @@ fun ProductFormScreen(
             viewModel.emitMessage("ক্যামেরা অনুমতি প্রয়োজন", isError = true)
         }
     }
-
-    BackHandler { onBack() }
 
     Scaffold(
         topBar = {
@@ -541,5 +562,104 @@ fun ProductFormScreen(
                 TextButton(onClick = { showDeleteConfirm = false }) { Text("বাতিল") }
             }
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AdminProductLockGate(
+    isEdit: Boolean,
+    onVerify: (String) -> Boolean,
+    onBack: () -> Unit
+) {
+    var password by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(if (isEdit) "পণ্য এডিট (লক করা)" else "নতুন পণ্য (লক করা)") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "ফিরে যান")
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(20.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            SodoyCard(modifier = Modifier.widthIn(max = 420.dp)) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(48.dp)
+                    )
+                    Text(
+                        text = "অ্যাডমিন অনুমোদন প্রয়োজন",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "পণ্য যোগ, এডিট বা দাম পরিবর্তন করতে অ্যাডমিন পাসওয়ার্ড দিন।",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = {
+                            password = it
+                            errorMsg = null
+                        },
+                        label = { Text("অ্যাডমিন পাসওয়ার্ড") },
+                        singleLine = true,
+                        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                Icon(
+                                    imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = "পাসওয়ার্ড দেখুন/লুকান"
+                                )
+                            }
+                        },
+                        isError = errorMsg != null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("product_admin_password_input")
+                    )
+                    if (errorMsg != null) {
+                        Text(
+                            text = errorMsg!!,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            if (!onVerify(password)) {
+                                errorMsg = "পাসওয়ার্ড সঠিক নয়। আবার চেষ্টা করুন।"
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("product_admin_unlock_button")
+                    ) {
+                        Text("আনলক করুন")
+                    }
+                }
+            }
+        }
     }
 }

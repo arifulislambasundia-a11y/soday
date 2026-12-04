@@ -36,10 +36,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.local.entity.ProductEntity
 import com.example.domain.model.RouteDay
 import com.example.presentation.SodoyViewModel
+import com.example.ui.components.AdminPasswordDialog
+import com.example.ui.components.AdminQuickPriceEditDialog
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.OrderStatusBadge
+import com.example.ui.components.ProductReadOnlyDetailDialog
 import com.example.ui.components.SodoyCard
 import com.example.utils.FormatUtils
 
@@ -54,9 +59,18 @@ fun GlobalSearchScreen(
     onOrderClick: (Long) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
-    val result = remember(query, viewModel.shops.value, viewModel.products.value, viewModel.orders.value) {
+    val adminUnlocked by viewModel.adminUnlocked.collectAsStateWithLifecycle()
+    val shops by viewModel.shops.collectAsStateWithLifecycle()
+    val products by viewModel.products.collectAsStateWithLifecycle()
+    val orders by viewModel.orders.collectAsStateWithLifecycle()
+    val result = remember(query, shops, products, orders) {
         viewModel.searchGlobal(query)
     }
+
+    var detailProduct by remember { mutableStateOf<ProductEntity?>(null) }
+    var quickPriceEditProduct by remember { mutableStateOf<ProductEntity?>(null) }
+    var pendingPriceEditProduct by remember { mutableStateOf<ProductEntity?>(null) }
+    var pendingFullEditProductId by remember { mutableStateOf<Long?>(null) }
 
     BackHandler { onBack() }
 
@@ -143,7 +157,7 @@ fun GlobalSearchScreen(
                                 Text("পণ্য (${result.products.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             }
                             items(result.products, key = { "prod_${it.id}" }) { prod ->
-                                SodoyCard(onClick = { onProductClick(prod.id) }, contentPadding = PaddingValues(12.dp)) {
+                                SodoyCard(onClick = { detailProduct = prod }, contentPadding = PaddingValues(12.dp)) {
                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(prod.name, fontWeight = FontWeight.Bold)
@@ -186,5 +200,68 @@ fun GlobalSearchScreen(
                 }
             }
         }
+    }
+
+    detailProduct?.let { prod ->
+        ProductReadOnlyDetailDialog(
+            product = prod,
+            currencySymbol = currencySymbol,
+            isAdminUnlocked = adminUnlocked,
+            onEditPriceClick = {
+                detailProduct = null
+                if (adminUnlocked) {
+                    viewModel.touchAdminSession()
+                    quickPriceEditProduct = prod
+                } else {
+                    pendingPriceEditProduct = prod
+                }
+            },
+            onFullEditClick = {
+                detailProduct = null
+                if (adminUnlocked) {
+                    viewModel.touchAdminSession()
+                    onProductClick(prod.id)
+                } else {
+                    pendingFullEditProductId = prod.id
+                }
+            },
+            onDismiss = { detailProduct = null }
+        )
+    }
+
+    quickPriceEditProduct?.let { prod ->
+        AdminQuickPriceEditDialog(
+            product = prod,
+            currencySymbol = currencySymbol,
+            onSavePrice = { newPrice, newDiscount ->
+                viewModel.updateProductPrice(prod.id, newPrice, newDiscount)
+                quickPriceEditProduct = null
+            },
+            onDismiss = { quickPriceEditProduct = null }
+        )
+    }
+
+    pendingPriceEditProduct?.let { prod ->
+        AdminPasswordDialog(
+            subtitle = "পণ্যের দাম পরিবর্তন করতে অ্যাডমিন পাসওয়ার্ড দিন।",
+            onVerify = { viewModel.verifyAdminPassword(it) },
+            onUnlocked = {
+                quickPriceEditProduct = prod
+                pendingPriceEditProduct = null
+            },
+            onDismiss = { pendingPriceEditProduct = null }
+        )
+    }
+
+    pendingFullEditProductId?.let { pid ->
+        AdminPasswordDialog(
+            subtitle = "পণ্য এডিট করতে অ্যাডমিন পাসওয়ার্ড দিন।",
+            onVerify = { viewModel.verifyAdminPassword(it) },
+            onUnlocked = {
+                pendingFullEditProductId = null
+                onProductClick(pid)
+            },
+            onDismiss = { pendingFullEditProductId = null }
+        )
     }
 }

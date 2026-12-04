@@ -22,6 +22,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
@@ -50,9 +52,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.entity.ProductEntity
 import com.example.data.local.entity.StockMovementWithProduct
+import com.example.ui.components.AdminPasswordDialog
+import com.example.ui.components.AdminQuickPriceEditDialog
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.LocalImageThumbnail
 import com.example.ui.components.ProductImageZoomDialog
+import com.example.ui.components.ProductReadOnlyDetailDialog
 import com.example.ui.components.SodoyCard
 import com.example.ui.components.StatusBadge
 import com.example.ui.theme.DueRed
@@ -62,6 +67,13 @@ import com.example.ui.theme.SuccessGreenBg
 import com.example.ui.theme.WarningAmber
 import com.example.ui.theme.WarningAmberBg
 import com.example.utils.FormatUtils
+
+private sealed interface PendingAdminProductAction {
+    data object AddProduct : PendingAdminProductAction
+    data class EditProduct(val productId: Long) : PendingAdminProductAction
+    data class EditPrice(val product: ProductEntity) : PendingAdminProductAction
+    data class AdjustStock(val product: ProductEntity) : PendingAdminProductAction
+}
 
 private enum class ProductSort(val labelBn: String) {
     NAME("নাম"),
@@ -76,8 +88,12 @@ fun ProductsScreen(
     products: List<ProductEntity>,
     stockMovements: List<StockMovementWithProduct>,
     currencySymbol: String,
+    isAdminUnlocked: Boolean,
+    onVerifyAdminPassword: (String) -> Boolean,
+    onLockAdmin: () -> Unit,
     onAddProduct: () -> Unit,
     onEditProduct: (Long) -> Unit,
+    onUpdateProductPrice: (Long, Double, Double) -> Unit,
     onAdjustStock: (Long, Int, String) -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -86,8 +102,24 @@ fun ProductsScreen(
     var onlyLowStock by remember { mutableStateOf(false) }
 
     var zoomImageProduct by remember { mutableStateOf<ProductEntity?>(null) }
+    var detailProduct by remember { mutableStateOf<ProductEntity?>(null) }
+    var quickPriceEditProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var stockDialogProduct by remember { mutableStateOf<ProductEntity?>(null) }
+    var pendingAdminAction by remember { mutableStateOf<PendingAdminProductAction?>(null) }
     var showStockHistorySheet by remember { mutableStateOf(false) }
+
+    fun runOrPromptAdmin(action: PendingAdminProductAction) {
+        if (isAdminUnlocked) {
+            when (action) {
+                is PendingAdminProductAction.AddProduct -> onAddProduct()
+                is PendingAdminProductAction.EditProduct -> onEditProduct(action.productId)
+                is PendingAdminProductAction.EditPrice -> quickPriceEditProduct = action.product
+                is PendingAdminProductAction.AdjustStock -> stockDialogProduct = action.product
+            }
+        } else {
+            pendingAdminAction = action
+        }
+    }
 
     val categories = remember(products) {
         products.map { it.category }.filter { it.isNotBlank() }.distinct().sorted()
@@ -132,12 +164,31 @@ fun ProductsScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "মোট ${products.size} টি পণ্য",
+                        text = if (isAdminUnlocked) {
+                            "মোট ${products.size} টি পণ্য • অ্যাডমিন আনলকড"
+                        } else {
+                            "মোট ${products.size} টি পণ্য • এডিটে অ্যাডমিন পাসওয়ার্ড লাগবে"
+                        },
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (isAdminUnlocked) SuccessGreen else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isAdminUnlocked) {
+                        IconButton(
+                            onClick = onLockAdmin,
+                            modifier = Modifier.testTag("products_lock_admin_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.LockOpen,
+                                contentDescription = "অ্যাডমিন লক করুন",
+                                tint = SuccessGreen
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = { showStockHistorySheet = true },
                         modifier = Modifier.testTag("stock_history_button")
@@ -145,10 +196,14 @@ fun ProductsScreen(
                         Icon(Icons.Default.History, contentDescription = "স্টক ইতিহাস")
                     }
                     FilledTonalButton(
-                        onClick = onAddProduct,
+                        onClick = { runOrPromptAdmin(PendingAdminProductAction.AddProduct) },
                         modifier = Modifier.testTag("add_product_button")
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = null)
+                        Icon(
+                            imageVector = if (isAdminUnlocked) Icons.Default.Add else Icons.Default.Lock,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
                         Text("পণ্য যোগ", modifier = Modifier.padding(start = 6.dp))
                     }
                 }
@@ -219,7 +274,7 @@ fun ProductsScreen(
                     title = "এখনো কোনো পণ্য যোগ করা হয়নি",
                     subtitle = "আপনার পণ্যের ছবি, দাম এবং স্টক যোগ করে অর্ডার নেওয়া শুরু করুন।",
                     actionLabel = "পণ্য যোগ করুন",
-                    onAction = onAddProduct,
+                    onAction = { runOrPromptAdmin(PendingAdminProductAction.AddProduct) },
                     actionTestTag = "empty_add_product_button"
                 )
             } else if (filteredProducts.isEmpty()) {
@@ -242,7 +297,7 @@ fun ProductsScreen(
                     items(filteredProducts, key = { it.id }) { prod ->
                         val isLow = prod.stock <= prod.minStock
                         SodoyCard(
-                            onClick = { onEditProduct(prod.id) },
+                            onClick = { detailProduct = prod },
                             contentPadding = PaddingValues(14.dp),
                             modifier = Modifier.testTag("product_card_${prod.id}")
                         ) {
@@ -314,16 +369,22 @@ fun ProductsScreen(
                                         )
                                     }
                                 }
-                                Row {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
                                     TextButton(
-                                        onClick = { stockDialogProduct = prod },
+                                        onClick = { runOrPromptAdmin(PendingAdminProductAction.AdjustStock(prod)) },
                                         modifier = Modifier.testTag("adjust_stock_${prod.id}")
                                     ) {
                                         Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Text("স্টক", modifier = Modifier.padding(start = 4.dp))
                                     }
-                                    IconButton(onClick = { onEditProduct(prod.id) }) {
-                                        Icon(Icons.Default.Edit, contentDescription = "এডিট")
+                                    IconButton(
+                                        onClick = { runOrPromptAdmin(PendingAdminProductAction.EditProduct(prod.id)) },
+                                        modifier = Modifier.testTag("edit_product_${prod.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isAdminUnlocked) Icons.Default.Edit else Icons.Default.Lock,
+                                            contentDescription = if (isAdminUnlocked) "এডিট" else "অ্যাডমিন এডিট (লক করা)"
+                                        )
                                     }
                                 }
                             }
@@ -342,6 +403,58 @@ fun ProductsScreen(
                 onDismiss = { zoomImageProduct = null }
             )
         }
+    }
+
+    detailProduct?.let { prod ->
+        ProductReadOnlyDetailDialog(
+            product = prod,
+            currencySymbol = currencySymbol,
+            isAdminUnlocked = isAdminUnlocked,
+            onEditPriceClick = {
+                detailProduct = null
+                runOrPromptAdmin(PendingAdminProductAction.EditPrice(prod))
+            },
+            onFullEditClick = {
+                detailProduct = null
+                runOrPromptAdmin(PendingAdminProductAction.EditProduct(prod.id))
+            },
+            onDismiss = { detailProduct = null }
+        )
+    }
+
+    quickPriceEditProduct?.let { prod ->
+        AdminQuickPriceEditDialog(
+            product = prod,
+            currencySymbol = currencySymbol,
+            onSavePrice = { newPrice, newDiscount ->
+                onUpdateProductPrice(prod.id, newPrice, newDiscount)
+                quickPriceEditProduct = null
+            },
+            onDismiss = { quickPriceEditProduct = null }
+        )
+    }
+
+    pendingAdminAction?.let { action ->
+        val subtitle = when (action) {
+            is PendingAdminProductAction.AddProduct -> "নতুন পণ্য যোগ করতে অ্যাডমিন পাসওয়ার্ড দিন।"
+            is PendingAdminProductAction.EditProduct -> "পণ্য এডিট ও দাম পরিবর্তন করতে অ্যাডমিন পাসওয়ার্ড দিন।"
+            is PendingAdminProductAction.EditPrice -> "পণ্যের দাম পরিবর্তন করতে অ্যাডমিন পাসওয়ার্ড দিন।"
+            is PendingAdminProductAction.AdjustStock -> "স্টক সমন্বয় করতে অ্যাডমিন পাসওয়ার্ড দিন।"
+        }
+        AdminPasswordDialog(
+            subtitle = subtitle,
+            onVerify = onVerifyAdminPassword,
+            onUnlocked = {
+                pendingAdminAction = null
+                when (action) {
+                    is PendingAdminProductAction.AddProduct -> onAddProduct()
+                    is PendingAdminProductAction.EditProduct -> onEditProduct(action.productId)
+                    is PendingAdminProductAction.EditPrice -> quickPriceEditProduct = action.product
+                    is PendingAdminProductAction.AdjustStock -> stockDialogProduct = action.product
+                }
+            },
+            onDismiss = { pendingAdminAction = null }
+        )
     }
 
     stockDialogProduct?.let { prod ->

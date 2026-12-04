@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Replay
@@ -59,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.entity.OrderWithDetails
 import com.example.data.local.entity.ProductEntity
 import com.example.data.local.entity.ShopEntity
@@ -66,6 +68,7 @@ import com.example.data.repository.OrderDraftLine
 import com.example.domain.model.RouteDay
 import com.example.domain.model.SmartShopOrderContext
 import com.example.presentation.SodoyViewModel
+import com.example.ui.components.AdminPasswordDialog
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.LocalImageThumbnail
 import com.example.ui.components.ProductImageZoomDialog
@@ -112,8 +115,10 @@ fun NewOrderScreen(
 
     var productSearch by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<String?>(null) }
+    val adminUnlocked by viewModel.adminUnlocked.collectAsStateWithLifecycle()
     var zoomProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var priceEditProduct by remember { mutableStateOf<ProductEntity?>(null) }
+    var pendingPriceEditProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var createdOrderSuccess by remember { mutableStateOf<OrderWithDetails?>(null) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
@@ -395,23 +400,43 @@ fun NewOrderScreen(
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    val onAttemptPriceEdit = {
+                                        if (adminUnlocked) {
+                                            viewModel.touchAdminSession()
+                                            priceEditProduct = prod
+                                        } else {
+                                            pendingPriceEditProduct = prod
+                                        }
+                                    }
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.clickable(onClick = onAttemptPriceEdit)
                                     ) {
                                         Text(
                                             text = "${FormatUtils.formatMoney(unitPrice, currencySymbol)} / ${prod.unit}",
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.clickable { priceEditProduct = prod }
+                                            color = MaterialTheme.colorScheme.primary
                                         )
-                                        Text(
-                                            text = "দাম এডিট",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.secondary,
-                                            modifier = Modifier.clickable { priceEditProduct = prod }
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            if (!adminUnlocked) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Lock,
+                                                    contentDescription = "অ্যাডমিন অনুমোদন",
+                                                    tint = MaterialTheme.colorScheme.secondary,
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                            }
+                                            Text(
+                                                text = "দাম এডিট",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.secondary
+                                            )
+                                        }
                                     }
                                     Text(
                                         text = "স্টক: ${prod.stock} ${prod.unit}" +
@@ -704,7 +729,19 @@ fun NewOrderScreen(
         }
     }
 
-    // Edit unit price dialog
+    pendingPriceEditProduct?.let { prod ->
+        AdminPasswordDialog(
+            subtitle = "অর্ডারে '${prod.name}'-এর দাম পরিবর্তন করতে অ্যাডমিন পাসওয়ার্ড দিন।",
+            onVerify = { viewModel.verifyAdminPassword(it) },
+            onUnlocked = {
+                priceEditProduct = prod
+                pendingPriceEditProduct = null
+            },
+            onDismiss = { pendingPriceEditProduct = null }
+        )
+    }
+
+    // Edit unit price dialog (Admin unlocked only)
     priceEditProduct?.let { prod ->
         var priceInput by remember(prod.id) { mutableStateOf((customPrices[prod.id] ?: prod.price).toString()) }
         AlertDialog(

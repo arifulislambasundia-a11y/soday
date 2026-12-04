@@ -282,8 +282,14 @@ fun SodoyApp(viewModel: SodoyViewModel) {
                                         products = products,
                                         stockMovements = stockMovements,
                                         currencySymbol = currency,
+                                        isAdminUnlocked = adminUnlocked,
+                                        onVerifyAdminPassword = { viewModel.verifyAdminPassword(it) },
+                                        onLockAdmin = { viewModel.lockAdmin() },
                                         onAddProduct = { navController.navigate(SodoyRoutes.productForm()) },
                                         onEditProduct = { id -> navController.navigate(SodoyRoutes.productForm(id)) },
+                                        onUpdateProductPrice = { prodId, newPrice, newDiscount ->
+                                            viewModel.updateProductPrice(prodId, newPrice, newDiscount)
+                                        },
                                         onAdjustStock = { prodId, delta, note ->
                                             viewModel.adjustStock(prodId, delta, note = note)
                                         }
