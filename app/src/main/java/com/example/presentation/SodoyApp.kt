@@ -48,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -73,6 +74,7 @@ import com.example.presentation.feature.order.OrdersScreen
 import com.example.presentation.feature.payment.DueCollectionScreen
 import com.example.presentation.feature.product.ProductFormScreen
 import com.example.presentation.feature.product.ProductsScreen
+import com.example.presentation.feature.report.AdvancedReportsScreen
 import com.example.presentation.feature.report.DailyReportScreen
 import com.example.presentation.feature.report.RouteReportScreen
 import com.example.presentation.feature.search.GlobalSearchScreen
@@ -117,6 +119,14 @@ fun SodoyApp(viewModel: SodoyViewModel) {
     val dueReminderEnabled by viewModel.dueReminderEnabled.collectAsStateWithLifecycle()
     val lowStockAlertEnabled by viewModel.lowStockAlertEnabled.collectAsStateWithLifecycle()
     val lastBackupAt by viewModel.lastBackupAt.collectAsStateWithLifecycle()
+    val todayRouteState by viewModel.todayRouteState.collectAsStateWithLifecycle()
+    val autoRouteEnabled by viewModel.autoRouteEnabled.collectAsStateWithLifecycle()
+    val nearbyShops by viewModel.nearbyShops.collectAsStateWithLifecycle()
+    val nearbyRadiusMeters by viewModel.nearbyRadiusMeters.collectAsStateWithLifecycle()
+    val isRefreshingGps by viewModel.isRefreshingGps.collectAsStateWithLifecycle()
+    val currentCoordinates by viewModel.currentCoordinates.collectAsStateWithLifecycle()
+    val activeSalesRep by viewModel.activeSalesRep.collectAsStateWithLifecycle()
+    val context = LocalContext.current
 
     val snackbarHostState = remember { SnackbarHostState() }
     var latestPdf by remember { mutableStateOf<GeneratedPdfResult?>(null) }
@@ -243,14 +253,29 @@ fun SodoyApp(viewModel: SodoyViewModel) {
                                     HomeScreen(
                                         summary = summary,
                                         selectedRoute = selectedRoute,
+                                        todayRouteState = todayRouteState,
+                                        autoRouteEnabled = autoRouteEnabled,
+                                        activeSrName = activeSalesRep?.name ?: businessSettings.activeSrName,
+                                        nearbyShops = nearbyShops,
+                                        nearbyRadiusMeters = nearbyRadiusMeters,
+                                        isRefreshingGps = isRefreshingGps,
+                                        hasGpsCoordinates = currentCoordinates != null,
                                         currencySymbol = currency,
                                         onSelectRoute = { viewModel.selectRoute(it) },
+                                        onResetAutoRoute = { viewModel.resetToAutoTodayRoute() },
+                                        onChangeNearbyRadius = { viewModel.setNearbyRadiusMeters(it) },
+                                        onRefreshGps = { viewModel.refreshCurrentGpsLocation(context) },
+                                        onCheckInShop = { viewModel.recordShopVisit(it) },
+                                        onOpenShopDetail = { sid -> navController.navigate(SodoyRoutes.shopDetail(sid)) },
+                                        onOrderForShop = { sid -> navController.navigate(SodoyRoutes.newOrder(shopId = sid)) },
+                                        onOpenOrderDetail = { oid -> navController.navigate(SodoyRoutes.orderDetail(oid)) },
                                         onOpenSearch = { navController.navigate(SodoyRoutes.GLOBAL_SEARCH) },
                                         onNewOrder = { navController.navigate(SodoyRoutes.newOrder()) },
                                         onAddShop = { navController.navigate(SodoyRoutes.shopForm()) },
                                         onOpenProducts = { navigateTab(SodoyRoutes.PRODUCTS) },
                                         onOpenDailyReport = { navController.navigate(SodoyRoutes.DAILY_REPORT) },
                                         onOpenRouteReport = { navController.navigate(SodoyRoutes.ROUTE_REPORT) },
+                                        onOpenAdvancedReports = { navController.navigate(SodoyRoutes.ADVANCED_REPORTS) },
                                         onOpenDueCollection = { navController.navigate(SodoyRoutes.dueCollection()) },
                                         onOpenOrders = { navigateTab(SodoyRoutes.ORDERS) },
                                         onOpenShops = { navigateTab(SodoyRoutes.SHOPS) }
@@ -306,7 +331,8 @@ fun SodoyApp(viewModel: SodoyViewModel) {
                                         lastBackupAt = lastBackupAt,
                                         viewModel = viewModel,
                                         onOpenAdminPanel = { navController.navigate(SodoyRoutes.ADMIN_PANEL) },
-                                        onOpenDueCollection = { navController.navigate(SodoyRoutes.dueCollection()) }
+                                        onOpenDueCollection = { navController.navigate(SodoyRoutes.dueCollection()) },
+                                        onOpenAdvancedReports = { navController.navigate(SodoyRoutes.ADVANCED_REPORTS) }
                                     )
                                 }
 
@@ -343,7 +369,8 @@ fun SodoyApp(viewModel: SodoyViewModel) {
                                         onEditShop = { id -> navController.navigate(SodoyRoutes.shopForm(id)) },
                                         onNewOrder = { id -> navController.navigate(SodoyRoutes.newOrder(shopId = id)) },
                                         onCollectDue = { id -> navController.navigate(SodoyRoutes.dueCollection(shopId = id)) },
-                                        onOrderClick = { oid -> navController.navigate(SodoyRoutes.orderDetail(oid)) }
+                                        onOrderClick = { oid -> navController.navigate(SodoyRoutes.orderDetail(oid)) },
+                                        onRecordVisit = { visitedShop -> viewModel.recordShopVisit(visitedShop) }
                                     )
                                 }
 
@@ -441,6 +468,14 @@ fun SodoyApp(viewModel: SodoyViewModel) {
                                     )
                                 }
 
+                                composable(SodoyRoutes.ADVANCED_REPORTS) {
+                                    AdvancedReportsScreen(
+                                        currencySymbol = currency,
+                                        viewModel = viewModel,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+
                                 composable(SodoyRoutes.GLOBAL_SEARCH) {
                                     GlobalSearchScreen(
                                         currencySymbol = currency,
@@ -465,7 +500,8 @@ fun SodoyApp(viewModel: SodoyViewModel) {
                                         onAddShop = { navController.navigate(SodoyRoutes.shopForm()) },
                                         onEditShop = { sid -> navController.navigate(SodoyRoutes.shopForm(sid)) },
                                         onOpenDailyReport = { navController.navigate(SodoyRoutes.DAILY_REPORT) },
-                                        onOpenRouteReport = { navController.navigate(SodoyRoutes.ROUTE_REPORT) }
+                                        onOpenRouteReport = { navController.navigate(SodoyRoutes.ROUTE_REPORT) },
+                                        onOpenAdvancedReports = { navController.navigate(SodoyRoutes.ADVANCED_REPORTS) }
                                     )
                                 }
                             }

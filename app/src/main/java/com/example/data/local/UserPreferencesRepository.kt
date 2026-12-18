@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -21,6 +22,8 @@ class UserPreferencesRepository(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         val SELECTED_ROUTE = stringPreferencesKey("selected_route")
+        val AUTO_ROUTE_ENABLED = booleanPreferencesKey("auto_route_enabled")
+        val NEARBY_RADIUS_METERS = intPreferencesKey("nearby_radius_meters")
         val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
         val DUE_REMINDER_ENABLED = booleanPreferencesKey("due_reminder_enabled")
         val LOW_STOCK_ALERT_ENABLED = booleanPreferencesKey("low_stock_alert_enabled")
@@ -38,6 +41,14 @@ class UserPreferencesRepository(private val context: Context) {
     val selectedRoute: Flow<RouteDay> = context.dataStore.data.map { prefs ->
         val stored = prefs[Keys.SELECTED_ROUTE]
         if (stored != null) RouteDay.fromName(stored) else RouteDay.todayDefault()
+    }
+
+    val autoRouteEnabled: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[Keys.AUTO_ROUTE_ENABLED] ?: true
+    }
+
+    val nearbyRadiusMeters: Flow<Int> = context.dataStore.data.map { prefs ->
+        prefs[Keys.NEARBY_RADIUS_METERS] ?: 250
     }
 
     val notificationsEnabled: Flow<Boolean> = context.dataStore.data.map { prefs ->
@@ -66,6 +77,14 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setSelectedRoute(routeDay: RouteDay) {
         context.dataStore.edit { it[Keys.SELECTED_ROUTE] = routeDay.routeName }
+    }
+
+    suspend fun setAutoRouteEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_ROUTE_ENABLED] = enabled }
+    }
+
+    suspend fun setNearbyRadiusMeters(meters: Int) {
+        context.dataStore.edit { it[Keys.NEARBY_RADIUS_METERS] = meters.coerceIn(50, 2000) }
     }
 
     suspend fun setNotificationsEnabled(enabled: Boolean) {

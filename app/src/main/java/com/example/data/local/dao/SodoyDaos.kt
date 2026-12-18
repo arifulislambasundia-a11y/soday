@@ -9,6 +9,7 @@ import androidx.room.Transaction
 import androidx.room.Update
 import com.example.data.local.entity.AppSettingEntity
 import com.example.data.local.entity.AuditLogEntity
+import com.example.data.local.entity.MotivationalQuoteEntity
 import com.example.data.local.entity.OrderEntity
 import com.example.data.local.entity.OrderItemEntity
 import com.example.data.local.entity.OrderWithDetails
@@ -16,7 +17,11 @@ import com.example.data.local.entity.PaymentEntity
 import com.example.data.local.entity.PaymentWithShop
 import com.example.data.local.entity.ProductEntity
 import com.example.data.local.entity.RouteEntity
+import com.example.data.local.entity.RouteScheduleOverrideEntity
+import com.example.data.local.entity.SalesRepEntity
 import com.example.data.local.entity.ShopEntity
+import com.example.data.local.entity.ShopVisitEntity
+import com.example.data.local.entity.ShopVisitWithShop
 import com.example.data.local.entity.StockMovementEntity
 import com.example.data.local.entity.StockMovementWithProduct
 import kotlinx.coroutines.flow.Flow
@@ -31,6 +36,9 @@ interface RouteDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(routes: List<RouteEntity>)
+
+    @Update
+    suspend fun updateRoute(route: RouteEntity)
 
     @Query("DELETE FROM routes")
     suspend fun deleteAll()
@@ -256,5 +264,111 @@ interface AppSettingDao {
     suspend fun insertAll(settings: List<AppSettingEntity>)
 
     @Query("DELETE FROM app_settings")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface MotivationalQuoteDao {
+    @Query("SELECT * FROM motivational_quotes ORDER BY sortOrder ASC, id ASC")
+    fun observeAllQuotes(): Flow<List<MotivationalQuoteEntity>>
+
+    @Query("SELECT * FROM motivational_quotes ORDER BY sortOrder ASC, id ASC")
+    suspend fun getAllQuotesSync(): List<MotivationalQuoteEntity>
+
+    @Query("SELECT * FROM motivational_quotes WHERE isActive = 1 ORDER BY sortOrder ASC, id ASC")
+    suspend fun getActiveQuotesSync(): List<MotivationalQuoteEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertQuote(quote: MotivationalQuoteEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(quotes: List<MotivationalQuoteEntity>)
+
+    @Update
+    suspend fun updateQuote(quote: MotivationalQuoteEntity)
+
+    @Delete
+    suspend fun deleteQuote(quote: MotivationalQuoteEntity)
+
+    @Query("DELETE FROM motivational_quotes")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface RouteScheduleOverrideDao {
+    @Query("SELECT * FROM route_overrides ORDER BY dateEpochDay DESC")
+    fun observeAllOverrides(): Flow<List<RouteScheduleOverrideEntity>>
+
+    @Query("SELECT * FROM route_overrides ORDER BY dateEpochDay ASC")
+    suspend fun getAllOverridesSync(): List<RouteScheduleOverrideEntity>
+
+    @Query("SELECT * FROM route_overrides WHERE dateEpochDay = :epochDay LIMIT 1")
+    suspend fun getOverrideForDaySync(epochDay: Long): RouteScheduleOverrideEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertOverride(overrideEntity: RouteScheduleOverrideEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(overrides: List<RouteScheduleOverrideEntity>)
+
+    @Query("DELETE FROM route_overrides WHERE dateEpochDay = :epochDay")
+    suspend fun deleteOverrideForDay(epochDay: Long)
+
+    @Query("DELETE FROM route_overrides")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface ShopVisitDao {
+    @Transaction
+    @Query("SELECT * FROM shop_visits ORDER BY visitedAt DESC LIMIT 300")
+    fun observeAllVisitsWithShop(): Flow<List<ShopVisitWithShop>>
+
+    @Query("SELECT * FROM shop_visits WHERE visitDateEpochDay = :epochDay ORDER BY visitedAt DESC")
+    fun observeVisitsForDay(epochDay: Long): Flow<List<ShopVisitEntity>>
+
+    @Query("SELECT * FROM shop_visits WHERE shopId = :shopId AND visitDateEpochDay = :epochDay ORDER BY visitedAt DESC")
+    suspend fun getVisitsForShopOnDaySync(shopId: Long, epochDay: Long): List<ShopVisitEntity>
+
+    @Query("SELECT * FROM shop_visits WHERE shopId = :shopId ORDER BY visitedAt DESC LIMIT 50")
+    fun observeVisitsForShop(shopId: Long): Flow<List<ShopVisitEntity>>
+
+    @Query("SELECT * FROM shop_visits ORDER BY id ASC")
+    suspend fun getAllVisitsSync(): List<ShopVisitEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertVisit(visit: ShopVisitEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(visits: List<ShopVisitEntity>)
+
+    @Query("DELETE FROM shop_visits")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface SalesRepDao {
+    @Query("SELECT * FROM sales_reps ORDER BY id ASC")
+    fun observeAllSalesReps(): Flow<List<SalesRepEntity>>
+
+    @Query("SELECT * FROM sales_reps ORDER BY id ASC")
+    suspend fun getAllSalesRepsSync(): List<SalesRepEntity>
+
+    @Query("SELECT * FROM sales_reps WHERE id = :id LIMIT 1")
+    suspend fun getSalesRepByIdSync(id: Long): SalesRepEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSalesRep(rep: SalesRepEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(reps: List<SalesRepEntity>)
+
+    @Update
+    suspend fun updateSalesRep(rep: SalesRepEntity)
+
+    @Delete
+    suspend fun deleteSalesRep(rep: SalesRepEntity)
+
+    @Query("DELETE FROM sales_reps")
     suspend fun deleteAll()
 }

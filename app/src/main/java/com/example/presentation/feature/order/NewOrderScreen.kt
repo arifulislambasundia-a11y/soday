@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -46,6 +47,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -76,7 +78,8 @@ import com.example.ui.components.SodoyCard
 import com.example.ui.components.StatusBadge
 import com.example.ui.theme.DueRed
 import com.example.ui.theme.SuccessGreen
-import com.example.ui.theme.SuccessGreenBg
+import com.example.ui.theme.WarningAmber
+import com.example.ui.theme.WarningAmberBg
 import com.example.utils.FormatUtils
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -92,6 +95,11 @@ fun NewOrderScreen(
     onOrderSavedGoDetail: (Long) -> Unit
 ) {
     val isEditMode = editOrder != null
+    val todayRouteState by viewModel.todayRouteState.collectAsStateWithLifecycle()
+    val activeRep by viewModel.activeSalesRep.collectAsStateWithLifecycle()
+    val adminUnlocked by viewModel.adminUnlocked.collectAsStateWithLifecycle()
+    val canApplyDiscount = (activeRep?.canGiveDiscount ?: true) || adminUnlocked
+
     var selectedShop by remember(editOrder, preselectedShopId, shops) {
         mutableStateOf(
             when {
@@ -106,7 +114,6 @@ fun NewOrderScreen(
     var shopSearchQuery by remember { mutableStateOf("") }
     var smartContext by remember { mutableStateOf<SmartShopOrderContext?>(null) }
 
-    // Product ID -> quantity & custom unit price
     val quantities = remember { mutableStateMapOf<Long, Int>() }
     val customPrices = remember { mutableStateMapOf<Long, Double>() }
     var extraDiscountText by remember { mutableStateOf("0") }
@@ -115,14 +122,12 @@ fun NewOrderScreen(
 
     var productSearch by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<String?>(null) }
-    val adminUnlocked by viewModel.adminUnlocked.collectAsStateWithLifecycle()
     var zoomProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var priceEditProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var pendingPriceEditProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var createdOrderSuccess by remember { mutableStateOf<OrderWithDetails?>(null) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
-    // Initialize Edit Mode state once
     LaunchedEffect(editOrder?.order?.id) {
         if (editOrder != null) {
             quantities.clear()
@@ -137,7 +142,6 @@ fun NewOrderScreen(
         }
     }
 
-    // Load smart order context whenever shop changes
     LaunchedEffect(selectedShop?.id) {
         val id = selectedShop?.id
         smartContext = if (id != null) viewModel.loadSmartOrderContext(id) else null
@@ -258,7 +262,40 @@ fun NewOrderScreen(
                     }
                 }
 
-                // Smart Ordering Banner (Previous Order + Repeat + Frequent Products)
+                // Wrong-Route / Holiday Safeguard Warning
+                selectedShop?.let { shop ->
+                    val isWrongRoute = !todayRouteState.isHoliday &&
+                        shop.routeName != todayRouteState.activeRoute.routeName
+                    if (todayRouteState.isHoliday || isWrongRoute) {
+                        item {
+                            SodoyCard(
+                                containerColor = WarningAmberBg.copy(alpha = 0.55f),
+                                contentPadding = PaddingValues(12.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.WarningAmber,
+                                        contentDescription = "সতর্কতা",
+                                        tint = WarningAmber
+                                    )
+                                    Text(
+                                        text = if (todayRouteState.isHoliday) {
+                                            "আজ ছুটির দিন (${todayRouteState.warningMessage ?: "রুট নির্ধারিত নেই"})। তবুও চাইলে অর্ডার সংরক্ষণ করা যাবে।"
+                                        } else {
+                                            "সতর্কতা: '${shop.name}' ${RouteDay.fromName(shop.routeName).banglaName} রুটের দোকান, কিন্তু আজকের নির্ধারিত রুট ${todayRouteState.activeRoute.banglaName} (${todayRouteState.activeRoute.routeNumber})!"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Smart Ordering Banner
                 smartContext?.let { smart ->
                     if (smart.previousOrder != null) {
                         item {
@@ -440,7 +477,8 @@ fun NewOrderScreen(
                                     }
                                     Text(
                                         text = "স্টক: ${prod.stock} ${prod.unit}" +
-                                            if (prod.discountPercent > 0) " • ছাড় ${prod.discountPercent.toInt()}%" else "",
+                                            (if (prod.unitsPerPack > 1) " • ১ ${prod.packUnitLabel} = ${prod.unitsPerPack} ${prod.unit}" else "") +
+                                            (if (prod.discountPercent > 0) " • ছাড় ${prod.discountPercent.toInt()}%" else ""),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -456,7 +494,6 @@ fun NewOrderScreen(
 
                             Spacer(modifier = Modifier.height(8.dp))
 
-                            // Quick qty + Stepper + Line Subtotal
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -467,13 +504,33 @@ fun NewOrderScreen(
                                         Surface(
                                             shape = RoundedCornerShape(8.dp),
                                             color = MaterialTheme.colorScheme.surfaceVariant,
-                                            modifier = Modifier.clickable {
-                                                quantities[prod.id] = qty + addVal
-                                            }
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clickable {
+                                                    quantities[prod.id] = qty + addVal
+                                                }
                                         ) {
                                             Text(
                                                 text = "+$addVal",
                                                 style = MaterialTheme.typography.labelMedium,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                            )
+                                        }
+                                    }
+                                    if (prod.unitsPerPack > 1) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer,
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clickable {
+                                                    quantities[prod.id] = qty + prod.unitsPerPack
+                                                }
+                                        ) {
+                                            Text(
+                                                text = "+১ ${prod.packUnitLabel}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
                                             )
                                         }
@@ -488,9 +545,7 @@ fun NewOrderScreen(
                                         onClick = {
                                             if (qty > 0) quantities[prod.id] = qty - 1
                                         },
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                            .testTag("qty_minus_${prod.id}")
+                                        modifier = Modifier.testTag("qty_minus_${prod.id}")
                                     ) {
                                         Icon(Icons.Default.Remove, contentDescription = "কমান")
                                     }
@@ -498,13 +553,11 @@ fun NewOrderScreen(
                                         text = "$qty",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 6.dp)
+                                        modifier = Modifier.padding(horizontal = 4.dp)
                                     )
                                     IconButton(
                                         onClick = { quantities[prod.id] = qty + 1 },
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                            .testTag("qty_plus_${prod.id}")
+                                        modifier = Modifier.testTag("qty_plus_${prod.id}")
                                     ) {
                                         Icon(Icons.Default.Add, contentDescription = "বাড়ান")
                                     }
@@ -514,8 +567,24 @@ fun NewOrderScreen(
                             if (qty > 0) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.End
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
+                                    if (prod.unitsPerPack > 1) {
+                                        val packs = qty / prod.unitsPerPack
+                                        val rem = qty % prod.unitsPerPack
+                                        val packInfo = buildString {
+                                            if (packs > 0) append("$packs ${prod.packUnitLabel}")
+                                            if (packs > 0 && rem > 0) append(" + ")
+                                            if (rem > 0) append("$rem ${prod.unit}")
+                                        }
+                                        Text(
+                                            text = packInfo,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    } else {
+                                        Spacer(Modifier.size(1.dp))
+                                    }
                                     Text(
                                         text = "মোট: ${FormatUtils.formatMoney(lineNet, currencySymbol)}",
                                         style = MaterialTheme.typography.titleSmall,
@@ -550,8 +619,11 @@ fun NewOrderScreen(
                         ) {
                             OutlinedTextField(
                                 value = extraDiscountText,
-                                onValueChange = { extraDiscountText = it },
-                                label = { Text("অতিরিক্ত ছাড় ($currencySymbol)") },
+                                onValueChange = { if (canApplyDiscount) extraDiscountText = it },
+                                enabled = canApplyDiscount,
+                                label = {
+                                    Text(if (canApplyDiscount) "অতিরিক্ত ছাড় ($currencySymbol)" else "ছাড় (অনুমতি নেই)")
+                                },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 modifier = Modifier.weight(1f)
@@ -620,7 +692,7 @@ fun NewOrderScreen(
                             onClick = {
                                 val shop = selectedShop
                                 val paidInput = paidAmountText.toDoubleOrNull() ?: 0.0
-                                val discInput = extraDiscountText.toDoubleOrNull() ?: 0.0
+                                val discInput = if (canApplyDiscount) (extraDiscountText.toDoubleOrNull() ?: 0.0) else 0.0
                                 when {
                                     shop == null -> validationError = "অনুগ্রহ করে দোকান নির্বাচন করুন"
                                     draftLines.isEmpty() -> validationError = "অন্তত একটি পণ্যের পরিমাণ ১ বা তার বেশি দিন"
@@ -741,7 +813,6 @@ fun NewOrderScreen(
         )
     }
 
-    // Edit unit price dialog (Admin unlocked only)
     priceEditProduct?.let { prod ->
         var priceInput by remember(prod.id) { mutableStateOf((customPrices[prod.id] ?: prod.price).toString()) }
         AlertDialog(
@@ -782,7 +853,6 @@ fun NewOrderScreen(
         }
     }
 
-    // Order Success Dialog with Generate PDF Memo button!
     createdOrderSuccess?.let { created ->
         AlertDialog(
             onDismissRequest = {

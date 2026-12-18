@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.example.data.local.SodoyDatabase
 import com.example.data.local.entity.AppSettingEntity
 import com.example.data.local.entity.AuditLogEntity
+import com.example.data.local.entity.MotivationalQuoteEntity
 import com.example.data.local.entity.OrderEntity
 import com.example.data.local.entity.OrderItemEntity
 import com.example.data.local.entity.OrderWithDetails
@@ -11,7 +12,11 @@ import com.example.data.local.entity.PaymentEntity
 import com.example.data.local.entity.PaymentWithShop
 import com.example.data.local.entity.ProductEntity
 import com.example.data.local.entity.RouteEntity
+import com.example.data.local.entity.RouteScheduleOverrideEntity
+import com.example.data.local.entity.SalesRepEntity
 import com.example.data.local.entity.ShopEntity
+import com.example.data.local.entity.ShopVisitEntity
+import com.example.data.local.entity.ShopVisitWithShop
 import com.example.data.local.entity.StockMovementEntity
 import com.example.data.local.entity.StockMovementWithProduct
 import com.example.domain.model.BusinessSettings
@@ -20,19 +25,29 @@ import com.example.domain.model.DashboardSummary
 import com.example.domain.model.FrequentlyOrderedItem
 import com.example.domain.model.GlobalSearchResult
 import com.example.domain.model.MonthlyReport
+import com.example.domain.model.NearbyShopInfo
+import com.example.domain.model.PeriodSalesReport
+import com.example.domain.model.QuoteDisplayMode
 import com.example.domain.model.RouteDay
 import com.example.domain.model.RouteReport
 import com.example.domain.model.RouteSalesSummary
 import com.example.domain.model.SalesChartPoint
+import com.example.domain.model.ShopPeriodStat
+import com.example.domain.model.ShopProximityStatus
 import com.example.domain.model.ShopStats
 import com.example.domain.model.SmartShopOrderContext
+import com.example.domain.model.SrPerformanceStat
+import com.example.domain.model.TodayRouteState
 import com.example.domain.model.TopProductStat
+import com.example.utils.Coordinates
 import com.example.utils.FormatUtils
 import com.example.utils.ImageStorageManager
+import com.example.utils.LocationHelper
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.util.Calendar
 import kotlin.math.roundToInt
+import kotlin.random.Random
 
 data class OrderDraftLine(
     val productId: Long,
@@ -47,10 +62,6 @@ data class OrderDraftLine(
     val lineTotal: Double get() = (lineGross - lineDiscount).coerceAtLeast(0.0)
 }
 
-/**
- * Optional future cloud synchronization gateway.
- * Core app runs 100% offline using Room Database.
- */
 interface OptionalSyncGateway {
     suspend fun syncPendingRecords(): Result<Int>
 }
@@ -67,6 +78,10 @@ class SodoyRepository(
     private val stockDao = database.stockDao()
     private val auditLogDao = database.auditLogDao()
     private val settingDao = database.appSettingDao()
+    private val quoteDao = database.motivationalQuoteDao()
+    private val routeOverrideDao = database.routeOverrideDao()
+    private val shopVisitDao = database.shopVisitDao()
+    private val salesRepDao = database.salesRepDao()
 
     val routesFlow: Flow<List<RouteEntity>> = routeDao.observeAllRoutes()
     val shopsFlow: Flow<List<ShopEntity>> = shopDao.observeAllShops()
@@ -76,6 +91,10 @@ class SodoyRepository(
     val paymentsFlow: Flow<List<PaymentWithShop>> = paymentDao.observeAllPaymentsWithShop()
     val stockMovementsFlow: Flow<List<StockMovementWithProduct>> = stockDao.observeRecentMovements()
     val auditLogsFlow: Flow<List<AuditLogEntity>> = auditLogDao.observeRecentLogs()
+    val quotesFlow: Flow<List<MotivationalQuoteEntity>> = quoteDao.observeAllQuotes()
+    val routeOverridesFlow: Flow<List<RouteScheduleOverrideEntity>> = routeOverrideDao.observeAllOverrides()
+    val shopVisitsFlow: Flow<List<ShopVisitWithShop>> = shopVisitDao.observeAllVisitsWithShop()
+    val salesRepsFlow: Flow<List<SalesRepEntity>> = salesRepDao.observeAllSalesReps()
 
     val businessSettingsFlow: Flow<BusinessSettings> = settingDao.observeAllSettings().map { list ->
         val map = list.associate { it.key to it.value }
@@ -84,7 +103,11 @@ class SodoyRepository(
             invoiceFooter = map[SodoyDatabase.SETTING_INVOICE_FOOTER]
                 ?: "সদয়-এর সাথে ব্যবসা করার জন্য আন্তরিক ধন্যবাদ।",
             defaultDiscountPercent = map[SodoyDatabase.SETTING_DEFAULT_DISCOUNT]?.toDoubleOrNull() ?: 0.0,
-            currencySymbol = map[SodoyDatabase.SETTING_CURRENCY] ?: "৳"
+            currencySymbol = map[SodoyDatabase.SETTING_CURRENCY] ?: "৳",
+            quoteDisplayMode = QuoteDisplayMode.fromString(map[SodoyDatabase.SETTING_QUOTE_MODE]),
+            dailyTarget = map[SodoyDatabase.SETTING_DAILY_TARGET]?.toDoubleOrNull() ?: 15000.0,
+            activeSrId = map[SodoyDatabase.SETTING_ACTIVE_SR_ID]?.toLongOrNull() ?: 1L,
+            activeSrName = map[SodoyDatabase.SETTING_ACTIVE_SR_NAME] ?: "আরিফুল ইসলাম"
         )
     }
 
@@ -102,8 +125,156 @@ class SodoyRepository(
     fun observeStockMovementsForProduct(productId: Long): Flow<List<StockMovementEntity>> =
         stockDao.observeMovementsForProduct(productId)
 
+    fun observeVisitsForShop(shopId: Long): Flow<List<ShopVisitEntity>> =
+        shopVisitDao.observeVisitsForShop(shopId)
+
     suspend fun ensureSeeded() {
         SodoyDatabase.seedInitialDatabase(database)
+    }
+
+    // --- Motivational Quotes & Dynamic Selection ---
+
+    suspend fun saveQuote(quote: MotivationalQuoteEntity): Result<Long> = runCatching {
+        val clean = quote.text.trim()
+        require(clean.length >= 5) { "অন্তত ৫ অক্ষরের একটি অনুপ্রেরণামূলক উক্তি লিখুন" }
+        val now = System.currentTimeMillis()
+        if (quote.id == 0L) {
+            val nextOrder = (quoteDao.getAllQuotesSync().maxOfOrNull { it.sortOrder } ?: 0) + 1
+            quoteDao.insertQuote(
+                quote.copy(
+                    text = clean,
+                    sortOrder = if (quote.sortOrder > 0) quote.sortOrder else nextOrder,
+                    createdAt = now
+                )
+            )
+        } else {
+            quoteDao.updateQuote(quote.copy(text = clean))
+            quote.id
+        }
+    }
+
+    suspend fun deleteQuote(quote: MotivationalQuoteEntity): Result<Unit> = runCatching {
+        val remaining = quoteDao.getAllQuotesSync().filter { it.id != quote.id && it.isActive }
+        require(remaining.isNotEmpty()) { "অন্তত একটি সক্রিয় উক্তি রাখতে হবে" }
+        quoteDao.deleteQuote(quote)
+    }
+
+    suspend fun pickNextMotivationalQuote(): String {
+        val active = quoteDao.getActiveQuotesSync()
+        if (active.isEmpty()) return SodoyDatabase.DEFAULT_QUOTES.first()
+        val mode = QuoteDisplayMode.fromString(settingDao.getSetting(SodoyDatabase.SETTING_QUOTE_MODE))
+        val lastId = settingDao.getSetting(SodoyDatabase.SETTING_LAST_QUOTE_ID)?.toLongOrNull()
+        val chosen = selectQuoteCandidate(active, lastId, mode) ?: active.first()
+        settingDao.upsertSetting(
+            AppSettingEntity(SodoyDatabase.SETTING_LAST_QUOTE_ID, chosen.id.toString())
+        )
+        return chosen.text
+    }
+
+    // --- Route Schedule Overrides & Auto Route ---
+
+    suspend fun updateRouteNote(route: RouteEntity) {
+        routeDao.updateRoute(route)
+    }
+
+    suspend fun saveRouteScheduleOverride(
+        dateEpochDay: Long,
+        assignedRouteName: String?,
+        isHoliday: Boolean,
+        note: String
+    ): Result<Unit> = runCatching {
+        if (!isHoliday && assignedRouteName.isNullOrBlank()) {
+            routeOverrideDao.deleteOverrideForDay(dateEpochDay)
+        } else {
+            val cleanRoute = assignedRouteName?.let { RouteDay.fromName(it).routeName }
+            routeOverrideDao.upsertOverride(
+                RouteScheduleOverrideEntity(
+                    dateEpochDay = dateEpochDay,
+                    assignedRouteName = if (isHoliday) null else cleanRoute,
+                    isHoliday = isHoliday,
+                    note = note.trim(),
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    suspend fun clearRouteOverride(dateEpochDay: Long) {
+        routeOverrideDao.deleteOverrideForDay(dateEpochDay)
+    }
+
+    // --- Sales Representative (SR) Management ---
+
+    suspend fun saveSalesRep(rep: SalesRepEntity): Result<Long> = runCatching {
+        require(rep.name.isNotBlank()) { "বিক্রয় প্রতিনিধির নাম লিখুন" }
+        require(rep.dailyTarget >= 0.0) { "দৈনিক টার্গেট ঋণাত্মক হতে পারবে না" }
+        if (rep.id == 0L) {
+            salesRepDao.insertSalesRep(rep.copy(name = rep.name.trim(), phone = rep.phone.trim()))
+        } else {
+            salesRepDao.updateSalesRep(rep.copy(name = rep.name.trim(), phone = rep.phone.trim()))
+            val activeId = settingDao.getSetting(SodoyDatabase.SETTING_ACTIVE_SR_ID)?.toLongOrNull()
+            if (activeId == rep.id) {
+                settingDao.insertAll(
+                    listOf(
+                        AppSettingEntity(SodoyDatabase.SETTING_ACTIVE_SR_NAME, rep.name.trim()),
+                        AppSettingEntity(SodoyDatabase.SETTING_DAILY_TARGET, rep.dailyTarget.toString())
+                    )
+                )
+            }
+            rep.id
+        }
+    }
+
+    suspend fun setActiveSalesRep(rep: SalesRepEntity) {
+        settingDao.insertAll(
+            listOf(
+                AppSettingEntity(SodoyDatabase.SETTING_ACTIVE_SR_ID, rep.id.toString()),
+                AppSettingEntity(SodoyDatabase.SETTING_ACTIVE_SR_NAME, rep.name),
+                AppSettingEntity(SodoyDatabase.SETTING_DAILY_TARGET, rep.dailyTarget.toString())
+            )
+        )
+    }
+
+    suspend fun deleteSalesRep(rep: SalesRepEntity): Result<Unit> = runCatching {
+        val all = salesRepDao.getAllSalesRepsSync()
+        require(all.size > 1) { "অন্তত একজন বিক্রয় প্রতিনিধি (SR) সক্রিয় রাখতে হবে" }
+        val activeId = settingDao.getSetting(SodoyDatabase.SETTING_ACTIVE_SR_ID)?.toLongOrNull()
+        require(activeId != rep.id) { "বর্তমানে সক্রিয় SR মুছা যাবে না — আগে অন্য একজনকে Active করুন" }
+        salesRepDao.deleteSalesRep(rep)
+    }
+
+    // --- Shop Visit Tracking & Duplicate Prevention ---
+
+    suspend fun recordShopVisit(
+        shop: ShopEntity,
+        coords: Coordinates?,
+        distanceMeters: Double?,
+        visitType: String = "GPS_CHECK_IN",
+        note: String = ""
+    ): Result<Long> = runCatching {
+        val now = System.currentTimeMillis()
+        val epochDay = FormatUtils.epochDayFromMillis(now)
+
+        if (visitType == "GPS_CHECK_IN" || visitType == "MANUAL_VISIT") {
+            val latest = shopVisitDao.getVisitsForShopOnDaySync(shop.id, epochDay).firstOrNull()
+            if (latest != null && (now - latest.visitedAt) < 30 * 60 * 1000L) {
+                throw IllegalStateException("এই দোকানে ৩০ মিনিটের মধ্যে আগেই ভিজিট রেকর্ড করা হয়েছে")
+            }
+        }
+
+        shopVisitDao.insertVisit(
+            ShopVisitEntity(
+                shopId = shop.id,
+                routeName = shop.routeName,
+                visitDateEpochDay = epochDay,
+                visitedAt = now,
+                latitude = coords?.latitude,
+                longitude = coords?.longitude,
+                distanceMeters = distanceMeters,
+                visitType = visitType,
+                note = note.trim()
+            )
+        )
     }
 
     // --- Shop CRUD ---
@@ -168,6 +339,8 @@ class SodoyRepository(
         val cleanSku = product.sku.trim().uppercase()
         require(cleanSku.isNotBlank()) { "প্রোডাক্ট কোড / SKU লিখুন" }
         require(product.price > 0.0) { "পণ্যের দাম ০-এর বেশি হতে হবে" }
+        require(product.purchasePrice >= 0.0) { "ক্রয়মূল্য ঋণাত্মক হতে পারবে না" }
+        require(product.unitsPerPack >= 1) { "প্যাকেট/কার্টন সংখ্যা কমপক্ষে ১ হতে হবে" }
         require(product.stock >= 0) { "স্টক সংখ্যা ০ বা তার বেশি হতে হবে" }
         require(product.minStock >= 0) { "ন্যূনতম স্টক ০ বা তার বেশি হতে হবে" }
         require(product.discountPercent in 0.0..100.0) { "ডিসকাউন্ট ০ থেকে ১০০%-এর মধ্যে হতে হবে" }
@@ -181,6 +354,7 @@ class SodoyRepository(
             val id = productDao.insertProduct(
                 product.copy(
                     sku = cleanSku,
+                    packUnitLabel = product.packUnitLabel.ifBlank { "কার্টন" },
                     createdAt = now,
                     updatedAt = now
                 )
@@ -207,6 +381,7 @@ class SodoyRepository(
             productDao.updateProduct(
                 product.copy(
                     sku = cleanSku,
+                    packUnitLabel = product.packUnitLabel.ifBlank { "কার্টন" },
                     updatedAt = now
                 )
             )
@@ -273,7 +448,6 @@ class SodoyRepository(
         val lastPriceMap = mutableMapOf<Long, Double>()
         val freqMap = mutableMapOf<Long, MutableList<OrderItemEntity>>()
 
-        // Orders are sorted DESC by createdAt
         for (ow in shopOrders) {
             for (item in ow.items) {
                 if (!lastQtyMap.containsKey(item.productId)) {
@@ -313,7 +487,8 @@ class SodoyRepository(
         lines: List<OrderDraftLine>,
         extraDiscountAmount: Double,
         paidAmount: Double,
-        note: String
+        note: String,
+        currentCoords: Coordinates? = null
     ): Result<OrderWithDetails> = runCatching {
         val validLines = lines.filter { it.quantity > 0 }
         require(validLines.isNotEmpty()) { "অর্ডারের জন্য অন্তত একটি পণ্য নির্বাচন করুন" }
@@ -328,6 +503,20 @@ class SodoyRepository(
         val netTotal = (subtotal - discount).coerceAtLeast(0.0)
         require(paidAmount <= netTotal + 0.001) { "জমা টাকার পরিমাণ মোট বিলের চেয়ে বেশি হতে পারবে না" }
 
+        val now = System.currentTimeMillis()
+
+        // Duplicate rapid-tap order prevention (same shop & exact items within 15 seconds)
+        val latestForShop = orderDao.getOrdersForShopSync(shopId).firstOrNull()
+        if (latestForShop != null && (now - latestForShop.order.createdAt) < 15_000L) {
+            val prevSig = latestForShop.items.sortedBy { it.productId }
+                .joinToString(";") { "${it.productId}:${it.quantity}:${it.unitPrice}" }
+            val newSig = validLines.sortedBy { it.productId }
+                .joinToString(";") { "${it.productId}:${it.quantity}:${it.unitPrice}" }
+            if (prevSig == newSig && kotlin.math.abs(latestForShop.order.netTotal - netTotal) < 0.01) {
+                throw IllegalStateException("একই অর্ডার কিছুক্ষণ আগেই সংরক্ষিত হয়েছে (${latestForShop.order.orderNumber})")
+            }
+        }
+
         val clampedPaid = paidAmount.coerceIn(0.0, netTotal)
         val dueAmount = (netTotal - clampedPaid).coerceAtLeast(0.0)
         val status = when {
@@ -336,8 +525,10 @@ class SodoyRepository(
             else -> "DUE"
         }
 
-        val now = System.currentTimeMillis()
         val epochDay = FormatUtils.epochDayFromMillis(now)
+        val activeSrId = settingDao.getSetting(SodoyDatabase.SETTING_ACTIVE_SR_ID)?.toLongOrNull() ?: 1L
+        val activeSrName = settingDao.getSetting(SodoyDatabase.SETTING_ACTIVE_SR_NAME) ?: "আরিফুল ইসলাম"
+        val quoteForMemo = pickNextMotivationalQuote()
 
         val savedOrderId = database.withTransaction {
             val nextSeq = (orderDao.getMaxOrderId() ?: 1000L) + 1001L
@@ -357,7 +548,10 @@ class SodoyRepository(
                     paidAmount = clampedPaid,
                     dueAmount = if (dueAmount <= 0.01) 0.0 else dueAmount,
                     status = status,
-                    note = note.trim()
+                    note = note.trim(),
+                    salesRepId = activeSrId,
+                    salesRepName = activeSrName,
+                    motivationalQuote = quoteForMemo
                 )
             )
 
@@ -375,7 +569,6 @@ class SodoyRepository(
             }
             orderDao.insertOrderItems(itemEntities)
 
-            // Deduct product stock & record stock movement
             for (line in validLines) {
                 val product = productDao.getProductByIdSync(line.productId) ?: continue
                 val newStock = (product.stock - line.quantity).coerceAtLeast(0)
@@ -406,6 +599,30 @@ class SodoyRepository(
                     )
                 )
             }
+
+            val distance = if (currentCoords != null && shop.latitude != null && shop.longitude != null) {
+                LocationHelper.haversineMeters(
+                    currentCoords.latitude,
+                    currentCoords.longitude,
+                    shop.latitude,
+                    shop.longitude
+                )
+            } else {
+                null
+            }
+            shopVisitDao.insertVisit(
+                ShopVisitEntity(
+                    shopId = shop.id,
+                    routeName = shop.routeName,
+                    visitDateEpochDay = epochDay,
+                    visitedAt = now,
+                    latitude = currentCoords?.latitude,
+                    longitude = currentCoords?.longitude,
+                    distanceMeters = distance,
+                    visitType = "ORDER_TAKEN",
+                    note = "অর্ডার $orderNumber"
+                )
+            )
 
             orderId
         }
@@ -447,7 +664,6 @@ class SodoyRepository(
         val now = System.currentTimeMillis()
 
         database.withTransaction {
-            // Reconcile stock differences per product
             val oldQtyByProd = oldItems.groupBy { it.productId }.mapValues { (_, v) -> v.sumOf { it.quantity } }
             val newQtyByProd = validLines.groupBy { it.productId }.mapValues { (_, v) -> v.sumOf { it.quantity } }
             val allProdIds = (oldQtyByProd.keys + newQtyByProd.keys).distinct()
@@ -455,7 +671,7 @@ class SodoyRepository(
             for (prodId in allProdIds) {
                 val oldQty = oldQtyByProd[prodId] ?: 0
                 val newQty = newQtyByProd[prodId] ?: 0
-                val diff = newQty - oldQty // positive means more sold -> reduce stock; negative -> return to stock
+                val diff = newQty - oldQty
                 if (diff != 0) {
                     val product = productDao.getProductByIdSync(prodId) ?: continue
                     val updatedStock = (product.stock - diff).coerceAtLeast(0)
@@ -474,7 +690,6 @@ class SodoyRepository(
                 }
             }
 
-            // Replace order items
             orderDao.deleteItemsForOrder(orderId)
             orderDao.insertOrderItems(
                 validLines.map { line ->
@@ -491,7 +706,6 @@ class SodoyRepository(
                 }
             )
 
-            // Update order record
             orderDao.updateOrder(
                 oldOrder.copy(
                     subtotal = subtotal,
@@ -505,7 +719,6 @@ class SodoyRepository(
                 )
             )
 
-            // Adjust payment record if paid amount changed
             val paidDiff = clampedPaid - oldOrder.paidAmount
             if (kotlin.math.abs(paidDiff) > 0.01) {
                 paymentDao.insertPayment(
@@ -521,7 +734,6 @@ class SodoyRepository(
                 )
             }
 
-            // Record transparent audit log entries
             val oldItemsSummary = oldItems.joinToString(", ") { "${it.productNameSnapshot}×${it.quantity}" }
             val newItemsSummary = validLines.joinToString(", ") { "${it.productName}×${it.quantity}" }
             if (oldItemsSummary != newItemsSummary) {
@@ -662,8 +874,18 @@ class SodoyRepository(
                     SodoyDatabase.SETTING_DEFAULT_DISCOUNT,
                     settings.defaultDiscountPercent.coerceIn(0.0, 100.0).toString()
                 ),
-                AppSettingEntity(SodoyDatabase.SETTING_CURRENCY, settings.currencySymbol.ifBlank { "৳" })
+                AppSettingEntity(SodoyDatabase.SETTING_CURRENCY, settings.currencySymbol.ifBlank { "৳" }),
+                AppSettingEntity(SodoyDatabase.SETTING_QUOTE_MODE, settings.quoteDisplayMode.name),
+                AppSettingEntity(SodoyDatabase.SETTING_DAILY_TARGET, settings.dailyTarget.coerceAtLeast(0.0).toString()),
+                AppSettingEntity(SodoyDatabase.SETTING_ACTIVE_SR_ID, settings.activeSrId.toString()),
+                AppSettingEntity(SodoyDatabase.SETTING_ACTIVE_SR_NAME, settings.activeSrName.ifBlank { "আরিফুল ইসলাম" })
             )
+        )
+    }
+
+    suspend fun updateDailyTarget(target: Double) {
+        settingDao.upsertSetting(
+            AppSettingEntity(SodoyDatabase.SETTING_DAILY_TARGET, target.coerceAtLeast(0.0).toString())
         )
     }
 
@@ -674,9 +896,12 @@ class SodoyRepository(
             paymentDao.deleteAll()
             orderDao.deleteAllOrderItems()
             orderDao.deleteAllOrders()
+            shopVisitDao.deleteAll()
+            routeOverrideDao.deleteAll()
             productDao.deleteAll()
             shopDao.deleteAll()
             SodoyDatabase.ensureExactRoutes(database)
+            SodoyDatabase.ensureDefaultQuotesAndRep(database)
         }
         imageStorage.getAllStoredImageFiles().forEach { it.delete() }
     }
@@ -690,27 +915,78 @@ class SodoyRepository(
     fun computeShopStatsMap(
         shops: List<ShopEntity>,
         orders: List<OrderWithDetails>,
-        payments: List<PaymentWithShop>
+        payments: List<PaymentWithShop>,
+        visits: List<ShopVisitWithShop> = emptyList()
     ): Map<Long, ShopStats> {
         val ordersByShop = orders.groupBy { it.order.shopId }
         val paymentsByShop = payments.groupBy { it.payment.shopId }
+        val visitsByShop = visits.groupBy { it.visit.shopId }
 
         return shops.associate { shop ->
             val shopOrders = ordersByShop[shop.id].orEmpty()
             val shopPayments = paymentsByShop[shop.id].orEmpty()
+            val shopVisits = visitsByShop[shop.id].orEmpty()
             val totalSales = shopOrders.sumOf { it.order.netTotal }
             val totalPaid = shopPayments.sumOf { it.payment.amount }.coerceAtLeast(0.0)
             val totalDue = (shop.openingDue + shopOrders.sumOf { it.order.dueAmount }).coerceAtLeast(0.0)
-            val lastDate = shopOrders.maxOfOrNull { it.order.createdAt }
+            val lastOrderDate = shopOrders.maxOfOrNull { it.order.createdAt }
+            val lastVisitDate = maxOfNotNull(
+                lastOrderDate,
+                shopVisits.maxOfOrNull { it.visit.visitedAt }
+            )
             shop.id to ShopStats(
                 shop = shop,
                 totalOrders = shopOrders.size,
                 totalSales = totalSales,
                 totalPaid = totalPaid,
                 totalDue = totalDue,
-                lastOrderDate = lastDate
+                lastOrderDate = lastOrderDate,
+                lastVisitDate = lastVisitDate
             )
         }
+    }
+
+    fun computeNearbyShops(
+        shops: List<ShopEntity>,
+        orders: List<OrderWithDetails>,
+        payments: List<PaymentWithShop>,
+        visits: List<ShopVisitWithShop>,
+        currentCoords: Coordinates?,
+        thresholdMeters: Int
+    ): List<NearbyShopInfo> {
+        val today = FormatUtils.todayEpochDay()
+        val statsMap = computeShopStatsMap(shops, orders, payments, visits)
+        val visitedTodayIds = (
+            visits.filter { it.visit.visitDateEpochDay == today }.map { it.visit.shopId } +
+                orders.filter { it.order.orderDateEpochDay == today }.map { it.order.shopId }
+            ).toSet()
+
+        return shops.filter { it.isActive }.map { shop ->
+            val stats = statsMap[shop.id]
+            val dist = if (currentCoords != null && shop.latitude != null && shop.longitude != null) {
+                LocationHelper.haversineMeters(
+                    currentCoords.latitude,
+                    currentCoords.longitude,
+                    shop.latitude,
+                    shop.longitude
+                )
+            } else {
+                null
+            }
+            val status = LocationHelper.classifyProximity(dist, thresholdMeters)
+            val formattedDist = dist?.let { LocationHelper.formatBanglaDistance(it) }
+                ?: if (shop.latitude == null || shop.longitude == null) "GPS পিন নেই" else "GPS অপেক্ষমাণ"
+            NearbyShopInfo(
+                shop = shop,
+                distanceMeters = dist,
+                formattedDistance = formattedDist,
+                status = status,
+                dueAmount = stats?.totalDue ?: shop.openingDue,
+                lastOrderDate = stats?.lastOrderDate,
+                lastVisitDate = stats?.lastVisitDate,
+                visitedToday = shop.id in visitedTodayIds
+            )
+        }.sortedWith(compareBy<NearbyShopInfo> { it.distanceMeters ?: Double.MAX_VALUE }.thenBy { it.shop.name })
     }
 
     fun computeDashboardSummary(
@@ -718,7 +994,9 @@ class SodoyRepository(
         products: List<ProductEntity>,
         orders: List<OrderWithDetails>,
         payments: List<PaymentWithShop>,
-        selectedRoute: RouteDay
+        visits: List<ShopVisitWithShop>,
+        selectedRoute: RouteDay,
+        dailyTarget: Double
     ): DashboardSummary {
         val today = FormatUtils.todayEpochDay()
         val todayOrders = orders.filter { it.order.orderDateEpochDay == today }
@@ -728,8 +1006,19 @@ class SodoyRepository(
             .sumOf { it.payment.amount }
             .coerceAtLeast(0.0)
         val totalDue = (shops.sumOf { it.openingDue } + orders.sumOf { it.order.dueAmount }).coerceAtLeast(0.0)
-        val visitedToday = todayOrders.map { it.order.shopId }.distinct().size
+        val visitedShopIdsToday = (
+            todayOrders.map { it.order.shopId } +
+                visits.filter { it.visit.visitDateEpochDay == today }.map { it.visit.shopId }
+            ).toSet()
+        val activeShopsInRoute = shops.filter { it.routeName == selectedRoute.routeName && it.isActive }
+        val visitedInSelectedRoute = activeShopsInRoute.count { it.id in visitedShopIdsToday }
+        val remainingInRoute = (activeShopsInRoute.size - visitedInSelectedRoute).coerceAtLeast(0)
         val pendingDueOrders = orders.count { it.order.dueAmount > 0.01 }
+        val targetPercent = if (dailyTarget > 0.0) {
+            ((todaySales / dailyTarget) * 100.0).coerceAtLeast(0.0)
+        } else {
+            0.0
+        }
 
         val routeSummaries = RouteDay.ALL_ROUTES.map { day ->
             val routeShops = shops.filter { it.routeName == day.routeName }
@@ -739,6 +1028,7 @@ class SodoyRepository(
             val routeDue = (routeShops.sumOf { it.openingDue } + routeOrders.sumOf { it.order.dueAmount }).coerceAtLeast(0.0)
             RouteSalesSummary(
                 routeName = day.routeName,
+                routeNumber = day.routeNumber,
                 banglaName = day.banglaName,
                 shopCount = routeShops.size,
                 orderCount = routeOrders.size,
@@ -750,7 +1040,6 @@ class SodoyRepository(
 
         val lowStock = products.filter { it.isActive && it.stock <= it.minStock }.sortedBy { it.stock }
 
-        // 7 days chart
         val points7 = (6 downTo 0).map { offset ->
             val day = today - offset
             val amt = orders.filter { it.order.orderDateEpochDay == day }.sumOf { it.order.netTotal }
@@ -761,7 +1050,6 @@ class SodoyRepository(
             SalesChartPoint(label = label, amount = amt)
         }
 
-        // 30 days grouped into 6 buckets of 5 days for crisp visualization
         val points30 = (5 downTo 0).map { bucket ->
             val endDay = today - (bucket * 5L)
             val startDay = endDay - 4L
@@ -773,7 +1061,6 @@ class SodoyRepository(
             SalesChartPoint(label = label, amount = amt)
         }
 
-        // Today route breakdown chart
         val pointsToday = RouteDay.ALL_ROUTES.map { day ->
             val amt = todayOrders.filter { it.order.routeName == day.routeName }.sumOf { it.order.netTotal }
             SalesChartPoint(label = day.banglaName.take(3), amount = amt)
@@ -784,9 +1071,13 @@ class SodoyRepository(
             todayOrders = todayOrders.size,
             todayPaid = todayPaid,
             totalDue = totalDue,
-            visitedShopsToday = visitedToday,
+            visitedShopsToday = visitedShopIdsToday.size,
+            remainingShopsInRoute = remainingInRoute,
             pendingDueOrders = pendingDueOrders,
-            totalShopsInSelectedRoute = shops.count { it.routeName == selectedRoute.routeName && it.isActive },
+            totalShopsInSelectedRoute = activeShopsInRoute.size,
+            dailyTarget = dailyTarget,
+            targetAchievementPercent = targetPercent,
+            latestOrders = orders.take(5),
             routeSummaries = routeSummaries,
             lowStockProducts = lowStock,
             chartPoints7Days = points7,
@@ -799,23 +1090,125 @@ class SodoyRepository(
         epochDay: Long,
         shops: List<ShopEntity>,
         orders: List<OrderWithDetails>,
-        payments: List<PaymentWithShop>
+        payments: List<PaymentWithShop>,
+        visits: List<ShopVisitWithShop> = emptyList(),
+        settings: BusinessSettings = BusinessSettings(),
+        routeLabel: String = ""
     ): DailyReport {
         val dayOrders = orders.filter { it.order.orderDateEpochDay == epochDay }
         val dayPayments = payments.filter { FormatUtils.epochDayFromMillis(it.payment.paymentDate) == epochDay }
+        val dayVisits = visits.filter { it.visit.visitDateEpochDay == epochDay }
         val topProducts = aggregateTopProducts(dayOrders)
+        val visitedCount = (dayOrders.map { it.order.shopId } + dayVisits.map { it.visit.shopId }).distinct().size
+
         return DailyReport(
             dateEpochDay = epochDay,
+            salesRepName = dayOrders.firstOrNull()?.order?.salesRepName?.ifBlank { settings.activeSrName }
+                ?: settings.activeSrName,
+            routeLabel = routeLabel,
             totalOrders = dayOrders.size,
+            totalGrossSales = dayOrders.sumOf { it.order.subtotal },
+            totalDiscount = dayOrders.sumOf { it.order.discountAmount },
             totalSales = dayOrders.sumOf { it.order.netTotal },
             totalPaid = dayPayments.sumOf { it.payment.amount }.coerceAtLeast(0.0),
             totalDue = dayOrders.sumOf { it.order.dueAmount },
             totalShops = shops.count { it.isActive },
-            visitedShops = dayOrders.map { it.order.shopId }.distinct().size,
+            visitedShops = visitedCount,
             totalProductQuantity = dayOrders.sumOf { ow -> ow.items.sumOf { it.quantity } },
             topProduct = topProducts.firstOrNull(),
             topProducts = topProducts,
             orders = dayOrders
+        )
+    }
+
+    fun computePeriodReport(
+        title: String,
+        startEpochDay: Long,
+        endEpochDay: Long,
+        shops: List<ShopEntity>,
+        orders: List<OrderWithDetails>,
+        payments: List<PaymentWithShop>,
+        visits: List<ShopVisitWithShop>,
+        routeFilter: RouteDay? = null,
+        srNameFilter: String? = null
+    ): PeriodSalesReport {
+        val rangeOrders = orders.filter { ow ->
+            ow.order.orderDateEpochDay in startEpochDay..endEpochDay &&
+                (routeFilter == null || ow.order.routeName == routeFilter.routeName) &&
+                (srNameFilter.isNullOrBlank() || ow.order.salesRepName.equals(srNameFilter, ignoreCase = true))
+        }
+        val rangePayments = payments.filter { pw ->
+            val pDay = FormatUtils.epochDayFromMillis(pw.payment.paymentDate)
+            pDay in startEpochDay..endEpochDay &&
+                (routeFilter == null || pw.shop.routeName == routeFilter.routeName)
+        }
+        val rangeVisits = visits.filter { vw ->
+            vw.visit.visitDateEpochDay in startEpochDay..endEpochDay &&
+                (routeFilter == null || vw.visit.routeName == routeFilter.routeName)
+        }
+
+        val shopSummaries = rangeOrders.groupBy { it.order.shopId }
+            .map { (shopId, list) ->
+                val shop = list.first().shop
+                ShopPeriodStat(
+                    shopId = shopId,
+                    shopName = shop.name,
+                    routeName = RouteDay.fromName(shop.routeName).banglaName,
+                    orderCount = list.size,
+                    totalSales = list.sumOf { it.order.netTotal },
+                    totalPaid = list.sumOf { it.order.paidAmount },
+                    totalDue = list.sumOf { it.order.dueAmount }
+                )
+            }
+            .sortedByDescending { it.totalSales }
+
+        val routeSummaries = RouteDay.ALL_ROUTES.map { day ->
+            val routeShops = shops.filter { it.routeName == day.routeName }
+            val rOrders = rangeOrders.filter { it.order.routeName == day.routeName }
+            RouteSalesSummary(
+                routeName = day.routeName,
+                routeNumber = day.routeNumber,
+                banglaName = day.banglaName,
+                shopCount = routeShops.size,
+                orderCount = rOrders.size,
+                totalSales = rOrders.sumOf { it.order.netTotal },
+                totalPaid = rOrders.sumOf { it.order.paidAmount },
+                totalDue = rOrders.sumOf { it.order.dueAmount }
+            )
+        }
+
+        val srSummaries = rangeOrders.groupBy { it.order.salesRepName.ifBlank { "অনির্ধারিত" } }
+            .map { (srName, list) ->
+                SrPerformanceStat(
+                    srName = srName,
+                    orderCount = list.size,
+                    visitedShopsCount = list.map { it.order.shopId }.distinct().size,
+                    totalSales = list.sumOf { it.order.netTotal },
+                    totalPaid = list.sumOf { it.order.paidAmount },
+                    totalDue = list.sumOf { it.order.dueAmount }
+                )
+            }
+            .sortedByDescending { it.totalSales }
+
+        val visitedCount = (rangeOrders.map { it.order.shopId } + rangeVisits.map { it.visit.shopId }).distinct().size
+
+        return PeriodSalesReport(
+            title = title,
+            startEpochDay = startEpochDay,
+            endEpochDay = endEpochDay,
+            totalOrders = rangeOrders.size,
+            totalGrossSales = rangeOrders.sumOf { it.order.subtotal },
+            totalDiscount = rangeOrders.sumOf { it.order.discountAmount },
+            totalSales = rangeOrders.sumOf { it.order.netTotal },
+            totalCollection = rangePayments.sumOf { it.payment.amount }.coerceAtLeast(0.0),
+            totalDue = rangeOrders.sumOf { it.order.dueAmount },
+            visitedShopsCount = visitedCount,
+            totalProductQuantity = rangeOrders.sumOf { ow -> ow.items.sumOf { it.quantity } },
+            productSummaries = aggregateTopProducts(rangeOrders),
+            shopSummaries = shopSummaries,
+            routeSummaries = routeSummaries,
+            srSummaries = srSummaries,
+            orders = rangeOrders
         )
     }
 
@@ -838,6 +1231,7 @@ class SodoyRepository(
 
         return RouteReport(
             routeName = routeDay.routeName,
+            routeNumber = routeDay.routeNumber,
             banglaName = routeDay.banglaName,
             totalShops = routeShops.size,
             totalOrders = routeOrders.size,
@@ -913,6 +1307,8 @@ class SodoyRepository(
         val map = mutableMapOf<Long, TopProductStat>()
         for (ow in orders) {
             for (item in ow.items) {
+                val itemGross = item.quantity * item.unitPrice
+                val itemDisc = (itemGross - item.lineTotal).coerceAtLeast(0.0)
                 val prev = map[item.productId]
                 if (prev == null) {
                     map[item.productId] = TopProductStat(
@@ -920,16 +1316,108 @@ class SodoyRepository(
                         productName = item.productNameSnapshot,
                         unit = item.unitSnapshot,
                         totalQuantity = item.quantity,
+                        grossAmount = itemGross,
+                        discountAmount = itemDisc,
                         totalAmount = item.lineTotal
                     )
                 } else {
                     map[item.productId] = prev.copy(
                         totalQuantity = prev.totalQuantity + item.quantity,
+                        grossAmount = prev.grossAmount + itemGross,
+                        discountAmount = prev.discountAmount + itemDisc,
                         totalAmount = prev.totalAmount + item.lineTotal
                     )
                 }
             }
         }
         return map.values.sortedByDescending { it.totalAmount }
+    }
+
+    private fun maxOfNotNull(a: Long?, b: Long?): Long? {
+        return when {
+            a == null -> b
+            b == null -> a
+            else -> maxOf(a, b)
+        }
+    }
+
+    companion object {
+        fun resolveTodayRouteState(
+            overrides: List<RouteScheduleOverrideEntity>,
+            epochDay: Long = FormatUtils.todayEpochDay(),
+            dayOfWeek: Int = Calendar.getInstance().get(Calendar.DAY_OF_WEEK)
+        ): TodayRouteState {
+            val todayOverride = overrides.firstOrNull { it.dateEpochDay == epochDay }
+            if (todayOverride != null) {
+                if (todayOverride.isHoliday) {
+                    return TodayRouteState(
+                        dateEpochDay = epochDay,
+                        scheduledRoute = null,
+                        activeRoute = RouteDay.todayDefault(),
+                        isHoliday = true,
+                        isAdminOverridden = true,
+                        overrideNote = todayOverride.note,
+                        warningMessage = todayOverride.note.ifBlank {
+                            "আজ অ্যাডমিন কর্তৃক ছুটির দিন হিসেবে নির্ধারিত হয়েছে।"
+                        }
+                    )
+                }
+                val overriddenRoute = RouteDay.fromNameOrNull(todayOverride.assignedRouteName)
+                if (overriddenRoute != null) {
+                    return TodayRouteState(
+                        dateEpochDay = epochDay,
+                        scheduledRoute = overriddenRoute,
+                        activeRoute = overriddenRoute,
+                        isHoliday = false,
+                        isAdminOverridden = true,
+                        overrideNote = todayOverride.note,
+                        warningMessage = todayOverride.note.takeIf { it.isNotBlank() }
+                    )
+                }
+            }
+
+            val dayRoute = RouteDay.forDayOfWeek(dayOfWeek)
+            return if (dayRoute == null) {
+                TodayRouteState(
+                    dateEpochDay = epochDay,
+                    scheduledRoute = null,
+                    activeRoute = RouteDay.SATURDAY,
+                    isHoliday = true,
+                    isAdminOverridden = false,
+                    warningMessage = "আজ শুক্রবার সাপ্তাহিক ছুটির দিন। কোনো রুট নির্ধারিত নেই (প্রয়োজনে অ্যাডমিন রুট অ্যাসাইন করতে পারবেন)।"
+                )
+            } else {
+                TodayRouteState(
+                    dateEpochDay = epochDay,
+                    scheduledRoute = dayRoute,
+                    activeRoute = dayRoute,
+                    isHoliday = false,
+                    isAdminOverridden = false
+                )
+            }
+        }
+
+        fun selectQuoteCandidate(
+            activeQuotes: List<MotivationalQuoteEntity>,
+            lastQuoteId: Long?,
+            mode: QuoteDisplayMode,
+            randomPicker: (Int) -> Int = { bound -> Random.nextInt(bound) }
+        ): MotivationalQuoteEntity? {
+            if (activeQuotes.isEmpty()) return null
+            val sorted = activeQuotes.sortedWith(compareBy<MotivationalQuoteEntity> { it.sortOrder }.thenBy { it.id })
+            if (sorted.size == 1) return sorted.first()
+
+            return when (mode) {
+                QuoteDisplayMode.SEQUENTIAL -> {
+                    val lastIdx = sorted.indexOfFirst { it.id == lastQuoteId }
+                    if (lastIdx < 0) sorted.first() else sorted[(lastIdx + 1) % sorted.size]
+                }
+                QuoteDisplayMode.RANDOM -> {
+                    val candidates = sorted.filter { it.id != lastQuoteId }.ifEmpty { sorted }
+                    val pickIdx = randomPicker(candidates.size).coerceIn(0, candidates.lastIndex)
+                    candidates[pickIdx]
+                }
+            }
+        }
     }
 }

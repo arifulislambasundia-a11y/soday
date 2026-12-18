@@ -1,18 +1,24 @@
 package com.example.presentation
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.UserPreferencesRepository
 import com.example.data.local.entity.AuditLogEntity
+import com.example.data.local.entity.MotivationalQuoteEntity
 import com.example.data.local.entity.OrderWithDetails
 import com.example.data.local.entity.PaymentEntity
 import com.example.data.local.entity.PaymentWithShop
 import com.example.data.local.entity.ProductEntity
 import com.example.data.local.entity.RouteEntity
+import com.example.data.local.entity.RouteScheduleOverrideEntity
+import com.example.data.local.entity.SalesRepEntity
 import com.example.data.local.entity.ShopEntity
+import com.example.data.local.entity.ShopVisitEntity
+import com.example.data.local.entity.ShopVisitWithShop
 import com.example.data.local.entity.StockMovementWithProduct
 import com.example.data.repository.OrderDraftLine
 import com.example.data.repository.SodoyRepository
@@ -22,16 +28,23 @@ import com.example.domain.model.DailyReport
 import com.example.domain.model.DashboardSummary
 import com.example.domain.model.GlobalSearchResult
 import com.example.domain.model.MonthlyReport
+import com.example.domain.model.NearbyShopInfo
+import com.example.domain.model.PeriodSalesReport
+import com.example.domain.model.QuoteDisplayMode
 import com.example.domain.model.RouteDay
 import com.example.domain.model.RouteReport
+import com.example.domain.model.SavedDailyReportFile
 import com.example.domain.model.ShopStats
 import com.example.domain.model.SmartShopOrderContext
 import com.example.domain.model.ThemeMode
+import com.example.domain.model.TodayRouteState
 import com.example.utils.AdminSecurityManager
 import com.example.utils.BackupManager
+import com.example.utils.Coordinates
 import com.example.utils.FormatUtils
 import com.example.utils.GeneratedPdfResult
 import com.example.utils.ImageStorageManager
+import com.example.utils.LocationHelper
 import com.example.utils.NotificationHelper
 import com.example.utils.PdfGenerator
 import kotlinx.coroutines.flow.Flow
@@ -66,14 +79,26 @@ class SodoyViewModel(
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
+    private val _currentCoordinates = MutableStateFlow<Coordinates?>(null)
+    val currentCoordinates: StateFlow<Coordinates?> = _currentCoordinates.asStateFlow()
+
+    private val _isRefreshingGps = MutableStateFlow(false)
+    val isRefreshingGps: StateFlow<Boolean> = _isRefreshingGps.asStateFlow()
+
+    private val _savedDailyReports = MutableStateFlow<List<SavedDailyReportFile>>(emptyList())
+    val savedDailyReports: StateFlow<List<SavedDailyReportFile>> = _savedDailyReports.asStateFlow()
+
     val themeMode: StateFlow<ThemeMode> = prefs.themeMode
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ThemeMode.SYSTEM)
 
     val onboardingCompleted: StateFlow<Boolean?> = prefs.onboardingCompleted
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
-    val selectedRoute: StateFlow<RouteDay> = prefs.selectedRoute
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), RouteDay.todayDefault())
+    val autoRouteEnabled: StateFlow<Boolean> = prefs.autoRouteEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+    val nearbyRadiusMeters: StateFlow<Int> = prefs.nearbyRadiusMeters
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 250)
 
     val notificationsEnabled: StateFlow<Boolean> = prefs.notificationsEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
@@ -111,20 +136,73 @@ class SodoyViewModel(
     val auditLogs: StateFlow<List<AuditLogEntity>> = repository.auditLogsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val quotes: StateFlow<List<MotivationalQuoteEntity>> = repository.quotesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val routeOverrides: StateFlow<List<RouteScheduleOverrideEntity>> = repository.routeOverridesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val shopVisits: StateFlow<List<ShopVisitWithShop>> = repository.shopVisitsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val salesReps: StateFlow<List<SalesRepEntity>> = repository.salesRepsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val businessSettings: StateFlow<BusinessSettings> = repository.businessSettingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), BusinessSettings())
 
     val adminUnlocked: StateFlow<Boolean> = adminSecurity.isUnlocked
 
-    val shopStatsMap: StateFlow<Map<Long, ShopStats>> = combine(shops, orders, payments) { s, o, p ->
-        repository.computeShopStatsMap(s, o, p)
+    val todayRouteState: StateFlow<TodayRouteState> = routeOverrides.combine(prefs.autoRouteEnabled) { overrides, _ ->
+        SodoyRepository.resolveTodayRouteState(overrides)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SodoyRepository.resolveTodayRouteState(emptyList()))
+
+    val selectedRoute: StateFlow<RouteDay> = combine(
+        prefs.selectedRoute,
+        prefs.autoRouteEnabled,
+        todayRouteState
+    ) { manualRoute, isAuto, todayState ->
+        if (isAuto) todayState.activeRoute else manualRoute
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), RouteDay.todayDefault())
+
+    val activeSalesRep: StateFlow<SalesRepEntity?> = combine(
+        salesReps,
+        businessSettings
+    ) { reps, settings ->
+        reps.firstOrNull { it.id == settings.activeSrId } ?: reps.firstOrNull { it.isActive } ?: reps.firstOrNull()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val shopStatsMap: StateFlow<Map<Long, ShopStats>> = combine(
+        shops, orders, payments, shopVisits
+    ) { s, o, p, v ->
+        repository.computeShopStatsMap(s, o, p, v)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
+    val nearbyShops: StateFlow<List<NearbyShopInfo>> = combine(
+        combine(shops, orders, payments) { s, o, p -> Triple(s, o, p) },
+        combine(shopVisits, currentCoordinates, nearbyRadiusMeters) { v, c, r -> Triple(v, c, r) }
+    ) { (s, o, p), (v, coords, radius) ->
+        repository.computeNearbyShops(s, o, p, v, coords, radius)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val dashboardSummary: StateFlow<DashboardSummary> = combine(
-        shops, products, orders, payments, selectedRoute
-    ) { s, pr, o, pa, route ->
-        repository.computeDashboardSummary(s, pr, o, pa, route)
+        combine(shops, products, orders) { s, pr, o -> Triple(s, pr, o) },
+        combine(payments, shopVisits, selectedRoute, businessSettings) { pa, v, r, bs ->
+            listOf(pa, v, r, bs)
+        }
+    ) { (s, pr, o), second ->
+        @Suppress("UNCHECKED_CAST")
+        val pa = second[0] as List<PaymentWithShop>
+        @Suppress("UNCHECKED_CAST")
+        val v = second[1] as List<ShopVisitWithShop>
+        val route = second[2] as RouteDay
+        val bs = second[3] as BusinessSettings
+        repository.computeDashboardSummary(s, pr, o, pa, v, route, bs.dailyTarget)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardSummary())
+
+    init {
+        refreshSavedDailyReports()
+    }
 
     // --- Preferences & Security ---
 
@@ -137,7 +215,22 @@ class SodoyViewModel(
     }
 
     fun selectRoute(routeDay: RouteDay) = viewModelScope.launch {
-        prefs.setSelectedRoute(routeDay)
+        val todayActive = todayRouteState.value.activeRoute
+        if (routeDay == todayActive && !todayRouteState.value.isHoliday) {
+            prefs.setAutoRouteEnabled(true)
+        } else {
+            prefs.setAutoRouteEnabled(false)
+            prefs.setSelectedRoute(routeDay)
+        }
+    }
+
+    fun resetToAutoTodayRoute() = viewModelScope.launch {
+        prefs.setAutoRouteEnabled(true)
+        prefs.setSelectedRoute(todayRouteState.value.activeRoute)
+    }
+
+    fun setNearbyRadiusMeters(meters: Int) = viewModelScope.launch {
+        prefs.setNearbyRadiusMeters(meters)
     }
 
     fun setNotificationsEnabled(enabled: Boolean) = viewModelScope.launch {
@@ -162,6 +255,52 @@ class SodoyViewModel(
 
     fun touchAdminSession() {
         adminSecurity.recordActivity()
+    }
+
+    // --- GPS Location & Shop Visits ---
+
+    fun refreshCurrentGpsLocation(context: Context, silent: Boolean = false) = viewModelScope.launch {
+        if (!LocationHelper.hasLocationPermission(context)) {
+            if (!silent) {
+                _uiEvents.emit(UiEvent.ShowMessage("দোকান শনাক্ত করতে লোকেশন অনুমতি প্রয়োজন", isError = true))
+            }
+            return@launch
+        }
+        _isRefreshingGps.value = true
+        val coords = LocationHelper.getCurrentLocation(context)
+        _currentCoordinates.value = coords
+        _isRefreshingGps.value = false
+        if (coords == null && !silent) {
+            _uiEvents.emit(UiEvent.ShowMessage("বর্তমান GPS অবস্থান পাওয়া যায়নি — GPS চালু করে আবার চেষ্টা করুন", isError = true))
+        }
+    }
+
+    fun observeVisitsForShop(shopId: Long): Flow<List<ShopVisitEntity>> =
+        repository.observeVisitsForShop(shopId)
+
+    fun recordShopVisit(
+        shop: ShopEntity,
+        visitType: String = "GPS_CHECK_IN",
+        note: String = ""
+    ) = viewModelScope.launch {
+        val coords = _currentCoordinates.value
+        val distance = if (coords != null && shop.latitude != null && shop.longitude != null) {
+            LocationHelper.haversineMeters(
+                coords.latitude,
+                coords.longitude,
+                shop.latitude,
+                shop.longitude
+            )
+        } else {
+            null
+        }
+        repository.recordShopVisit(shop, coords, distance, visitType, note)
+            .onSuccess {
+                _uiEvents.emit(UiEvent.ShowMessage("${shop.name}-এ ভিজিট রেকর্ড সম্পন্ন হয়েছে"))
+            }
+            .onFailure { e ->
+                _uiEvents.emit(UiEvent.ShowMessage(e.message ?: "ভিজিট রেকর্ড করা যায়নি", isError = true))
+            }
     }
 
     // --- Shop Operations ---
@@ -218,7 +357,8 @@ class SodoyViewModel(
     fun updateProductPrice(
         productId: Long,
         newPrice: Double,
-        newDiscountPercent: Double
+        newDiscountPercent: Double,
+        newPurchasePrice: Double? = null
     ) = viewModelScope.launch {
         if (!adminSecurity.checkSessionValid()) {
             _uiEvents.emit(UiEvent.ShowMessage("পণ্যের দাম পরিবর্তন করতে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
@@ -233,13 +373,30 @@ class SodoyViewModel(
         repository.saveProduct(
             existing.copy(
                 price = newPrice,
-                discountPercent = newDiscountPercent
+                discountPercent = newDiscountPercent,
+                purchasePrice = newPurchasePrice ?: existing.purchasePrice
             )
         ).onSuccess {
             _uiEvents.emit(UiEvent.ShowMessage("পণ্যের দাম আপডেট হয়েছে"))
         }.onFailure { e ->
             _uiEvents.emit(UiEvent.ShowMessage(e.message ?: "দাম আপডেট ব্যর্থ", isError = true))
         }
+    }
+
+    fun toggleProductActive(product: ProductEntity) = viewModelScope.launch {
+        if (!adminSecurity.checkSessionValid()) {
+            _uiEvents.emit(UiEvent.ShowMessage("পণ্যের স্ট্যাটাস পরিবর্তনে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
+            return@launch
+        }
+        adminSecurity.recordActivity()
+        repository.saveProduct(product.copy(isActive = !product.isActive))
+            .onSuccess {
+                val msg = if (!product.isActive) "পণ্য সক্রিয় করা হয়েছে" else "পণ্য Inactive করা হয়েছে"
+                _uiEvents.emit(UiEvent.ShowMessage(msg))
+            }
+            .onFailure { e ->
+                _uiEvents.emit(UiEvent.ShowMessage(e.message ?: "স্ট্যাটাস আপডেট ব্যর্থ", isError = true))
+            }
     }
 
     fun deleteProduct(product: ProductEntity, onSuccess: () -> Unit = {}) = viewModelScope.launch {
@@ -274,7 +431,158 @@ class SodoyViewModel(
                 }
         }
 
-    // --- Image Helpers ---
+    // --- Admin Controls: Quotes, Route Overrides, SR Management ---
+
+    fun saveQuote(quote: MotivationalQuoteEntity) = viewModelScope.launch {
+        if (!adminSecurity.checkSessionValid()) {
+            _uiEvents.emit(UiEvent.ShowMessage("উক্তি সম্পাদনা করতে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
+            return@launch
+        }
+        adminSecurity.recordActivity()
+        repository.saveQuote(quote)
+            .onSuccess {
+                _uiEvents.emit(UiEvent.ShowMessage("অনুপ্রেরণামূলক উক্তি সংরক্ষিত হয়েছে"))
+            }
+            .onFailure { e ->
+                _uiEvents.emit(UiEvent.ShowMessage(e.message ?: "উক্তি সংরক্ষণ ব্যর্থ", isError = true))
+            }
+    }
+
+    fun deleteQuote(quote: MotivationalQuoteEntity) = viewModelScope.launch {
+        if (!adminSecurity.checkSessionValid()) {
+            _uiEvents.emit(UiEvent.ShowMessage("উক্তি মুছতে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
+            return@launch
+        }
+        adminSecurity.recordActivity()
+        repository.deleteQuote(quote)
+            .onSuccess {
+                _uiEvents.emit(UiEvent.ShowMessage("উক্তি মুছে ফেলা হয়েছে"))
+            }
+            .onFailure { e ->
+                _uiEvents.emit(UiEvent.ShowMessage(e.message ?: "উক্তি মুছা যায়নি", isError = true))
+            }
+    }
+
+    fun setQuoteDisplayMode(mode: QuoteDisplayMode) = viewModelScope.launch {
+        if (!adminSecurity.checkSessionValid()) {
+            _uiEvents.emit(UiEvent.ShowMessage("সেটিংস পরিবর্তনে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
+            return@launch
+        }
+        adminSecurity.recordActivity()
+        repository.saveBusinessSettings(businessSettings.value.copy(quoteDisplayMode = mode))
+        _uiEvents.emit(UiEvent.ShowMessage("মেমো উক্তি প্রদর্শনের ধরন (${mode.labelBn}) সেট করা হয়েছে"))
+    }
+
+    fun saveRouteOverride(
+        dateEpochDay: Long,
+        assignedRoute: RouteDay?,
+        isHoliday: Boolean,
+        note: String
+    ) = viewModelScope.launch {
+        if (!adminSecurity.checkSessionValid()) {
+            _uiEvents.emit(UiEvent.ShowMessage("রুট শিডিউল পরিবর্তনে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
+            return@launch
+        }
+        adminSecurity.recordActivity()
+        repository.saveRouteScheduleOverride(
+            dateEpochDay = dateEpochDay,
+            assignedRouteName = assignedRoute?.routeName,
+            isHoliday = isHoliday,
+            note = note
+        ).onSuccess {
+            _uiEvents.emit(UiEvent.ShowMessage("তারিখভিত্তিক রুট শিডিউল আপডেট হয়েছে"))
+        }.onFailure { e ->
+            _uiEvents.emit(UiEvent.ShowMessage(e.message ?: "রুট শিডিউল সংরক্ষণ ব্যর্থ", isError = true))
+        }
+    }
+
+    fun clearRouteOverride(dateEpochDay: Long) = viewModelScope.launch {
+        if (!adminSecurity.checkSessionValid()) {
+            _uiEvents.emit(UiEvent.ShowMessage("রুট শিডিউল মুছতে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
+            return@launch
+        }
+        adminSecurity.recordActivity()
+        repository.clearRouteOverride(dateEpochDay)
+        _uiEvents.emit(UiEvent.ShowMessage("বিশেষ রুট অ্যাসাইনমেন্ট বাতিল করা হয়েছে"))
+    }
+
+    fun saveSalesRep(rep: SalesRepEntity) = viewModelScope.launch {
+        if (!adminSecurity.checkSessionValid()) {
+            _uiEvents.emit(UiEvent.ShowMessage("টিম/SR তথ্য পরিবর্তনে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
+            return@launch
+        }
+        adminSecurity.recordActivity()
+        repository.saveSalesRep(rep)
+            .onSuccess {
+                _uiEvents.emit(UiEvent.ShowMessage("বিক্রয় প্রতিনিধি (SR) তথ্য সংরক্ষিত হয়েছে"))
+            }
+            .onFailure { e ->
+                _uiEvents.emit(UiEvent.ShowMessage(e.message ?: "SR সংরক্ষণ ব্যর্থ", isError = true))
+            }
+    }
+
+    fun setActiveSalesRep(rep: SalesRepEntity) = viewModelScope.launch {
+        if (!adminSecurity.checkSessionValid()) {
+            _uiEvents.emit(UiEvent.ShowMessage("সক্রিয় SR পরিবর্তনে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
+            return@launch
+        }
+        adminSecurity.recordActivity()
+        repository.setActiveSalesRep(rep)
+        _uiEvents.emit(UiEvent.ShowMessage("${rep.name}-কে বর্তমান সক্রিয় SR হিসেবে সেট করা হয়েছে"))
+    }
+
+    fun deleteSalesRep(rep: SalesRepEntity) = viewModelScope.launch {
+        if (!adminSecurity.checkSessionValid()) {
+            _uiEvents.emit(UiEvent.ShowMessage("SR মুছতে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
+            return@launch
+        }
+        adminSecurity.recordActivity()
+        repository.deleteSalesRep(rep)
+            .onSuccess {
+                _uiEvents.emit(UiEvent.ShowMessage("বিক্রয় প্রতিনিধি মুছে ফেলা হয়েছে"))
+            }
+            .onFailure { e ->
+                _uiEvents.emit(UiEvent.ShowMessage(e.message ?: "SR মুছা যায়নি", isError = true))
+            }
+    }
+
+    fun updateDailyTarget(target: Double) = viewModelScope.launch {
+        if (!adminSecurity.checkSessionValid()) {
+            _uiEvents.emit(UiEvent.ShowMessage("টার্গেট পরিবর্তনে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
+            return@launch
+        }
+        adminSecurity.recordActivity()
+        repository.updateDailyTarget(target)
+        _uiEvents.emit(UiEvent.ShowMessage("দৈনিক সেলস টার্গেট আপডেট হয়েছে"))
+    }
+
+    // --- Image Helpers (Permanent Internal Storage + Crop/Rotate/Resize) ---
+
+    suspend fun loadEditableBitmap(uri: Uri): Bitmap? = imageStorage.loadEditableBitmap(uri)
+
+    suspend fun loadEditableBitmapFromFile(file: File): Bitmap? = imageStorage.loadEditableBitmapFromFile(file)
+
+    suspend fun saveEditedImage(
+        bitmap: Bitmap,
+        isProduct: Boolean,
+        cropSquare: Boolean,
+        zoom: Float,
+        offsetFractionX: Float,
+        offsetFractionY: Float,
+        rotationDegrees: Int,
+        maxOutputDim: Int,
+        oldPath: String?
+    ): String? = imageStorage.saveEditedBitmap(
+        sourceBitmap = bitmap,
+        isProduct = isProduct,
+        cropSquare = cropSquare,
+        zoom = zoom,
+        offsetFractionX = offsetFractionX,
+        offsetFractionY = offsetFractionY,
+        rotationDegrees = rotationDegrees,
+        maxOutputDim = maxOutputDim,
+        oldImagePath = oldPath
+    )
 
     suspend fun compressPickedImage(uri: Uri, isProduct: Boolean, oldPath: String?): String? {
         return if (isProduct) {
@@ -310,7 +618,14 @@ class SodoyViewModel(
         onSuccess: (OrderWithDetails) -> Unit
     ) = viewModelScope.launch {
         _isBusy.value = true
-        repository.createOrder(shopId, lines, extraDiscountAmount, paidAmount, note)
+        repository.createOrder(
+            shopId = shopId,
+            lines = lines,
+            extraDiscountAmount = extraDiscountAmount,
+            paidAmount = paidAmount,
+            note = note,
+            currentCoords = _currentCoordinates.value
+        )
             .onSuccess { created ->
                 _isBusy.value = false
                 _uiEvents.emit(UiEvent.ShowMessage("অর্ডার ${created.order.orderNumber} সফলভাবে সংরক্ষিত হয়েছে"))
@@ -330,6 +645,11 @@ class SodoyViewModel(
         newNote: String,
         onSuccess: (OrderWithDetails) -> Unit
     ) = viewModelScope.launch {
+        val repCanEdit = activeSalesRep.value?.canEditOrders ?: true
+        if (!repCanEdit && !adminSecurity.checkSessionValid()) {
+            _uiEvents.emit(UiEvent.ShowMessage("বর্তমান SR-এর অর্ডার এডিট করার অনুমতি নেই — অ্যাডমিন আনলক করুন", isError = true))
+            return@launch
+        }
         _isBusy.value = true
         repository.updateOrder(orderId, newLines, newDiscountAmount, newPaidAmount, newNote)
             .onSuccess { updated ->
@@ -362,11 +682,17 @@ class SodoyViewModel(
             }
     }
 
-    // --- PDF Generation & Sharing ---
+    // --- PDF Generation, Archive & Sharing ---
+
+    fun refreshSavedDailyReports() {
+        _savedDailyReports.value = pdfGenerator.listSavedDailyReports()
+    }
 
     fun generateOrderPdf(orderDetails: OrderWithDetails) = viewModelScope.launch {
         _isBusy.value = true
-        pdfGenerator.generateOrderMemoPdf(orderDetails, businessSettings.value)
+        val fallbackQuote = quotes.value.firstOrNull { it.isActive }?.text
+            ?: "সততা ও পরিশ্রমই ব্যবসার মূল শক্তি।"
+        pdfGenerator.generateOrderMemoPdf(orderDetails, businessSettings.value, fallbackQuote)
             .onSuccess { res ->
                 _isBusy.value = false
                 _uiEvents.emit(UiEvent.PdfReady(res))
@@ -378,8 +704,33 @@ class SodoyViewModel(
     }
 
     fun generateDailyReportPdf(report: DailyReport) = viewModelScope.launch {
+        val repCanExport = activeSalesRep.value?.canExportReports ?: true
+        if (!repCanExport && !adminSecurity.checkSessionValid()) {
+            _uiEvents.emit(UiEvent.ShowMessage("রিপোর্ট PDF এক্সপোর্ট করতে অ্যাডমিন অনুমতি প্রয়োজন", isError = true))
+            return@launch
+        }
         _isBusy.value = true
-        pdfGenerator.generateDailyReportPdf(report, businessSettings.value)
+        val quote = quotes.value.firstOrNull { it.isActive }?.text
+        pdfGenerator.generateDailyReportPdf(report, businessSettings.value, quote)
+            .onSuccess { res ->
+                _isBusy.value = false
+                refreshSavedDailyReports()
+                _uiEvents.emit(UiEvent.PdfReady(res))
+            }
+            .onFailure { e ->
+                _isBusy.value = false
+                _uiEvents.emit(UiEvent.ShowMessage("রিপোর্ট PDF ব্যর্থ: ${e.message}", isError = true))
+            }
+    }
+
+    fun generatePeriodReportPdf(report: PeriodSalesReport, dimension: String) = viewModelScope.launch {
+        val repCanExport = activeSalesRep.value?.canExportReports ?: true
+        if (!repCanExport && !adminSecurity.checkSessionValid()) {
+            _uiEvents.emit(UiEvent.ShowMessage("রিপোর্ট PDF এক্সপোর্ট করতে অ্যাডমিন অনুমতি প্রয়োজন", isError = true))
+            return@launch
+        }
+        _isBusy.value = true
+        pdfGenerator.generatePeriodReportPdf(report, businessSettings.value, dimension)
             .onSuccess { res ->
                 _isBusy.value = false
                 _uiEvents.emit(UiEvent.PdfReady(res))
@@ -391,6 +742,11 @@ class SodoyViewModel(
     }
 
     fun generateRouteReportPdf(report: RouteReport) = viewModelScope.launch {
+        val repCanExport = activeSalesRep.value?.canExportReports ?: true
+        if (!repCanExport && !adminSecurity.checkSessionValid()) {
+            _uiEvents.emit(UiEvent.ShowMessage("রুট PDF এক্সপোর্ট করতে অ্যাডমিন অনুমতি প্রয়োজন", isError = true))
+            return@launch
+        }
         _isBusy.value = true
         pdfGenerator.generateRouteReportPdf(report, businessSettings.value)
             .onSuccess { res ->
@@ -403,13 +759,75 @@ class SodoyViewModel(
             }
     }
 
+    fun openSavedDailyReport(filePath: String) {
+        val uri = pdfGenerator.getUriForSavedFile(filePath)
+        if (uri != null) {
+            pdfGenerator.openPdf(uri)
+        } else {
+            viewModelScope.launch {
+                _uiEvents.emit(UiEvent.ShowMessage("ফাইলটি পাওয়া যায়নি", isError = true))
+            }
+        }
+    }
+
+    fun shareSavedDailyReport(filePath: String) {
+        val uri = pdfGenerator.getUriForSavedFile(filePath)
+        if (uri != null) {
+            pdfGenerator.sharePdf(uri, "দৈনিক রিপোর্ট শেয়ার করুন")
+        } else {
+            viewModelScope.launch {
+                _uiEvents.emit(UiEvent.ShowMessage("ফাইলটি পাওয়া যায়নি", isError = true))
+            }
+        }
+    }
+
+    fun reExportSavedDailyReportToDownloads(filePath: String) = viewModelScope.launch {
+        pdfGenerator.exportSavedReportToDownloads(filePath)
+            .onSuccess { res ->
+                _uiEvents.emit(UiEvent.PdfReady(res))
+            }
+            .onFailure { e ->
+                _uiEvents.emit(UiEvent.ShowMessage("ডাউনলোড ব্যর্থ: ${e.message}", isError = true))
+            }
+    }
+
     fun sharePdf(uri: Uri) = pdfGenerator.sharePdf(uri)
     fun openPdf(uri: Uri) = pdfGenerator.openPdf(uri)
 
     // --- Reports & Search ---
 
     fun getDailyReport(epochDay: Long): DailyReport {
-        return repository.computeDailyReport(epochDay, shops.value, orders.value, payments.value)
+        val todayRoute = todayRouteState.value.activeRoute
+        val routeLabel = "${todayRoute.banglaName} (${todayRoute.routeNumber})"
+        return repository.computeDailyReport(
+            epochDay = epochDay,
+            shops = shops.value,
+            orders = orders.value,
+            payments = payments.value,
+            visits = shopVisits.value,
+            settings = businessSettings.value,
+            routeLabel = routeLabel
+        )
+    }
+
+    fun getPeriodReport(
+        title: String,
+        startEpochDay: Long,
+        endEpochDay: Long,
+        routeFilter: RouteDay? = null,
+        srNameFilter: String? = null
+    ): PeriodSalesReport {
+        return repository.computePeriodReport(
+            title = title,
+            startEpochDay = startEpochDay,
+            endEpochDay = endEpochDay,
+            shops = shops.value,
+            orders = orders.value,
+            payments = payments.value,
+            visits = shopVisits.value,
+            routeFilter = routeFilter,
+            srNameFilter = srNameFilter
+        )
     }
 
     fun getRouteReport(routeDay: RouteDay): RouteReport {

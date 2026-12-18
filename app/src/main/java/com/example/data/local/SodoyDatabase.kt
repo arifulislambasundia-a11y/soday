@@ -8,20 +8,28 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.data.local.dao.AppSettingDao
 import com.example.data.local.dao.AuditLogDao
+import com.example.data.local.dao.MotivationalQuoteDao
 import com.example.data.local.dao.OrderDao
 import com.example.data.local.dao.PaymentDao
 import com.example.data.local.dao.ProductDao
 import com.example.data.local.dao.RouteDao
+import com.example.data.local.dao.RouteScheduleOverrideDao
+import com.example.data.local.dao.SalesRepDao
 import com.example.data.local.dao.ShopDao
+import com.example.data.local.dao.ShopVisitDao
 import com.example.data.local.dao.StockDao
 import com.example.data.local.entity.AppSettingEntity
 import com.example.data.local.entity.AuditLogEntity
+import com.example.data.local.entity.MotivationalQuoteEntity
 import com.example.data.local.entity.OrderEntity
 import com.example.data.local.entity.OrderItemEntity
 import com.example.data.local.entity.PaymentEntity
 import com.example.data.local.entity.ProductEntity
 import com.example.data.local.entity.RouteEntity
+import com.example.data.local.entity.RouteScheduleOverrideEntity
+import com.example.data.local.entity.SalesRepEntity
 import com.example.data.local.entity.ShopEntity
+import com.example.data.local.entity.ShopVisitEntity
 import com.example.data.local.entity.StockMovementEntity
 import com.example.domain.model.RouteDay
 import kotlinx.coroutines.CoroutineScope
@@ -38,9 +46,13 @@ import kotlinx.coroutines.launch
         PaymentEntity::class,
         StockMovementEntity::class,
         AuditLogEntity::class,
-        AppSettingEntity::class
+        AppSettingEntity::class,
+        MotivationalQuoteEntity::class,
+        RouteScheduleOverrideEntity::class,
+        ShopVisitEntity::class,
+        SalesRepEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class SodoyDatabase : RoomDatabase() {
@@ -52,14 +64,105 @@ abstract class SodoyDatabase : RoomDatabase() {
     abstract fun stockDao(): StockDao
     abstract fun auditLogDao(): AuditLogDao
     abstract fun appSettingDao(): AppSettingDao
+    abstract fun motivationalQuoteDao(): MotivationalQuoteDao
+    abstract fun routeOverrideDao(): RouteScheduleOverrideDao
+    abstract fun shopVisitDao(): ShopVisitDao
+    abstract fun salesRepDao(): SalesRepDao
 
     companion object {
         private const val DATABASE_NAME = "sodoy_offline_db"
 
-        // Safe non-destructive migration scaffold for future schema upgrades
+        val DEFAULT_QUOTES = listOf(
+            "আপনার আজকের পরিশ্রমই আগামী দিনের সফলতা।",
+            "প্রতিটি অর্ডার সফলতার পথে এক ধাপ এগিয়ে যাওয়া।",
+            "সততা ও পরিশ্রমই ব্যবসার মূল শক্তি।",
+            "আজকের সেরা কাজই আগামী দিনের সাফল্য।",
+            "গ্রাহকের সন্তুষ্টিই আমাদের সবচেয়ে বড় অর্জন।",
+            "থেমে না থেকে এগিয়ে যাওয়াই সফলতার চাবিকাঠি।",
+            "প্রতিদিন নতুন লক্ষ্য, প্রতিদিন নতুন সম্ভাবনা।"
+        )
+
+        // Non-destructive migration from v1 to v2 preserving all existing user records
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                // Future schema migrations preserve existing user records without data loss
+                db.execSQL("ALTER TABLE routes ADD COLUMN routeNumber TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE routes ADD COLUMN customNote TEXT NOT NULL DEFAULT ''")
+                db.execSQL("UPDATE routes SET routeNumber = 'Route 01' WHERE name = 'Saturday'")
+                db.execSQL("UPDATE routes SET routeNumber = 'Route 02' WHERE name = 'Sunday'")
+                db.execSQL("UPDATE routes SET routeNumber = 'Route 03' WHERE name = 'Monday'")
+                db.execSQL("UPDATE routes SET routeNumber = 'Route 04' WHERE name = 'Tuesday'")
+                db.execSQL("UPDATE routes SET routeNumber = 'Route 05' WHERE name = 'Wednesday'")
+                db.execSQL("UPDATE routes SET routeNumber = 'Route 06' WHERE name = 'Thursday'")
+
+                db.execSQL("ALTER TABLE products ADD COLUMN purchasePrice REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE products ADD COLUMN unitsPerPack INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE products ADD COLUMN packUnitLabel TEXT NOT NULL DEFAULT 'কার্টন'")
+
+                db.execSQL("ALTER TABLE orders ADD COLUMN salesRepId INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE orders ADD COLUMN salesRepName TEXT NOT NULL DEFAULT 'আরিফুল ইসলাম'")
+                db.execSQL("ALTER TABLE orders ADD COLUMN motivationalQuote TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS motivational_quotes (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        text TEXT NOT NULL,
+                        isActive INTEGER NOT NULL,
+                        sortOrder INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS route_overrides (
+                        dateEpochDay INTEGER PRIMARY KEY NOT NULL,
+                        assignedRouteName TEXT,
+                        isHoliday INTEGER NOT NULL,
+                        note TEXT NOT NULL,
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS shop_visits (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        shopId INTEGER NOT NULL,
+                        routeName TEXT NOT NULL,
+                        visitDateEpochDay INTEGER NOT NULL,
+                        visitedAt INTEGER NOT NULL,
+                        latitude REAL,
+                        longitude REAL,
+                        distanceMeters REAL,
+                        visitType TEXT NOT NULL,
+                        note TEXT NOT NULL,
+                        FOREIGN KEY(shopId) REFERENCES shops(id) ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_shop_visits_shopId ON shop_visits (shopId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_shop_visits_visitDateEpochDay ON shop_visits (visitDateEpochDay)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS sales_reps (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        name TEXT NOT NULL,
+                        phone TEXT NOT NULL,
+                        assignedRouteName TEXT NOT NULL,
+                        dailyTarget REAL NOT NULL,
+                        isActive INTEGER NOT NULL,
+                        canGiveDiscount INTEGER NOT NULL,
+                        canEditOrders INTEGER NOT NULL,
+                        canExportReports INTEGER NOT NULL,
+                        canViewPurchasePrice INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
             }
         }
 
@@ -86,24 +189,89 @@ abstract class SodoyDatabase : RoomDatabase() {
                             seedInitialDatabase(getInstance(context))
                         }
                     }
+
+                    override fun onOpen(db: SupportSQLiteDatabase) {
+                        super.onOpen(db)
+                        CoroutineScope(Dispatchers.IO).launch {
+                            ensureDefaultsOnOpen(getInstance(context))
+                        }
+                    }
                 })
                 .build()
         }
 
         suspend fun ensureExactRoutes(database: SodoyDatabase) {
             val existing = database.routeDao().getAllRoutesSync()
-            if (existing.size != 6) {
-                val routes = RouteDay.ALL_ROUTES.map {
+            if (existing.size != 6 || existing.any { it.routeNumber.isBlank() }) {
+                val existingMap = existing.associateBy { it.name }
+                val routes = RouteDay.ALL_ROUTES.map { day ->
+                    val prev = existingMap[day.routeName]
                     RouteEntity(
-                        name = it.routeName,
-                        banglaName = it.banglaName,
-                        sortOrder = it.sortOrder,
-                        isActive = true
+                        name = day.routeName,
+                        banglaName = prev?.banglaName?.ifBlank { day.banglaName } ?: day.banglaName,
+                        sortOrder = day.sortOrder,
+                        isActive = prev?.isActive ?: true,
+                        routeNumber = day.routeNumber,
+                        customNote = prev?.customNote ?: ""
                     )
                 }
-                database.routeDao().deleteAll()
                 database.routeDao().insertAll(routes)
             }
+        }
+
+        suspend fun ensureDefaultQuotesAndRep(database: SodoyDatabase) {
+            val quoteDao = database.motivationalQuoteDao()
+            if (quoteDao.getAllQuotesSync().isEmpty()) {
+                val now = System.currentTimeMillis()
+                quoteDao.insertAll(
+                    DEFAULT_QUOTES.mapIndexed { idx, txt ->
+                        MotivationalQuoteEntity(
+                            text = txt,
+                            isActive = true,
+                            sortOrder = idx + 1,
+                            createdAt = now
+                        )
+                    }
+                )
+            }
+
+            val repDao = database.salesRepDao()
+            if (repDao.getAllSalesRepsSync().isEmpty()) {
+                repDao.insertSalesRep(
+                    SalesRepEntity(
+                        id = 1L,
+                        name = "আরিফুল ইসলাম",
+                        phone = "01711000000",
+                        assignedRouteName = "",
+                        dailyTarget = 15000.0,
+                        isActive = true,
+                        canGiveDiscount = true,
+                        canEditOrders = true,
+                        canExportReports = true,
+                        canViewPurchasePrice = false,
+                        createdAt = System.currentTimeMillis()
+                    )
+                )
+            }
+
+            val settingDao = database.appSettingDao()
+            if (settingDao.getSetting(SETTING_QUOTE_MODE) == null) {
+                settingDao.upsertSetting(AppSettingEntity(SETTING_QUOTE_MODE, "SEQUENTIAL"))
+            }
+            if (settingDao.getSetting(SETTING_DAILY_TARGET) == null) {
+                settingDao.upsertSetting(AppSettingEntity(SETTING_DAILY_TARGET, "15000"))
+            }
+            if (settingDao.getSetting(SETTING_ACTIVE_SR_ID) == null) {
+                settingDao.upsertSetting(AppSettingEntity(SETTING_ACTIVE_SR_ID, "1"))
+            }
+            if (settingDao.getSetting(SETTING_ACTIVE_SR_NAME) == null) {
+                settingDao.upsertSetting(AppSettingEntity(SETTING_ACTIVE_SR_NAME, "আরিফুল ইসলাম"))
+            }
+        }
+
+        suspend fun ensureDefaultsOnOpen(database: SodoyDatabase) {
+            ensureExactRoutes(database)
+            ensureDefaultQuotesAndRep(database)
         }
 
         suspend fun seedInitialDatabase(database: SodoyDatabase) {
@@ -115,10 +283,15 @@ abstract class SodoyDatabase : RoomDatabase() {
                         AppSettingEntity(SETTING_COMPANY_NAME, "সদয়"),
                         AppSettingEntity(SETTING_INVOICE_FOOTER, "সদয়-এর সাথে ব্যবসা করার জন্য আন্তরিক ধন্যবাদ।"),
                         AppSettingEntity(SETTING_DEFAULT_DISCOUNT, "0"),
-                        AppSettingEntity(SETTING_CURRENCY, "৳")
+                        AppSettingEntity(SETTING_CURRENCY, "৳"),
+                        AppSettingEntity(SETTING_QUOTE_MODE, "SEQUENTIAL"),
+                        AppSettingEntity(SETTING_DAILY_TARGET, "15000"),
+                        AppSettingEntity(SETTING_ACTIVE_SR_ID, "1"),
+                        AppSettingEntity(SETTING_ACTIVE_SR_NAME, "আরিফুল ইসলাম")
                     )
                 )
             }
+            ensureDefaultQuotesAndRep(database)
             seedDemoDataIfEmpty(database)
         }
 
@@ -222,6 +395,9 @@ abstract class SodoyDatabase : RoomDatabase() {
                     category = "চাল ও ডাল",
                     unit = "ব্যাগ",
                     price = 385.0,
+                    purchasePrice = 345.0,
+                    unitsPerPack = 5,
+                    packUnitLabel = "বস্তা",
                     discountPercent = 0.0,
                     stock = 48,
                     minStock = 10,
@@ -235,6 +411,9 @@ abstract class SodoyDatabase : RoomDatabase() {
                     category = "ভোজ্য তেল",
                     unit = "বোতল",
                     price = 840.0,
+                    purchasePrice = 795.0,
+                    unitsPerPack = 4,
+                    packUnitLabel = "কার্টন",
                     discountPercent = 2.0,
                     stock = 24,
                     minStock = 8,
@@ -248,6 +427,9 @@ abstract class SodoyDatabase : RoomDatabase() {
                     category = "চাল ও ডাল",
                     unit = "প্যাকেট",
                     price = 145.0,
+                    purchasePrice = 128.0,
+                    unitsPerPack = 10,
+                    packUnitLabel = "বস্তা",
                     discountPercent = 0.0,
                     stock = 60,
                     minStock = 12,
@@ -261,6 +443,9 @@ abstract class SodoyDatabase : RoomDatabase() {
                     category = "মুদি পণ্য",
                     unit = "প্যাকেট",
                     price = 132.0,
+                    purchasePrice = 120.0,
+                    unitsPerPack = 20,
+                    packUnitLabel = "বস্তা",
                     discountPercent = 0.0,
                     stock = 4,
                     minStock = 10,
@@ -274,6 +459,9 @@ abstract class SodoyDatabase : RoomDatabase() {
                     category = "পানীয়",
                     unit = "প্যাকেট",
                     price = 210.0,
+                    purchasePrice = 185.0,
+                    unitsPerPack = 24,
+                    packUnitLabel = "কার্টন",
                     discountPercent = 5.0,
                     stock = 35,
                     minStock = 8,
@@ -285,8 +473,11 @@ abstract class SodoyDatabase : RoomDatabase() {
                     name = "ক্রিম বিস্কুট (ফ্যামিলি প্যাক)",
                     sku = "SDY-BIS-12",
                     category = "স্ন্যাকস",
-                    unit = "কার্টন",
+                    unit = "পিস",
                     price = 320.0,
+                    purchasePrice = 285.0,
+                    unitsPerPack = 12,
+                    packUnitLabel = "কার্টন",
                     discountPercent = 0.0,
                     stock = 18,
                     minStock = 5,
@@ -298,8 +489,11 @@ abstract class SodoyDatabase : RoomDatabase() {
                     name = "হলুদ ও মরিচ গুঁড়া কম্বো",
                     sku = "SDY-SPC-200",
                     category = "মসলা",
-                    unit = "ডজন",
+                    unit = "প্যাকেট",
                     price = 460.0,
+                    purchasePrice = 415.0,
+                    unitsPerPack = 12,
+                    packUnitLabel = "ডজন",
                     discountPercent = 3.0,
                     stock = 3,
                     minStock = 6,
@@ -313,6 +507,9 @@ abstract class SodoyDatabase : RoomDatabase() {
                     category = "হোম কেয়ার",
                     unit = "প্যাকেট",
                     price = 155.0,
+                    purchasePrice = 135.0,
+                    unitsPerPack = 12,
+                    packUnitLabel = "বক্স",
                     discountPercent = 0.0,
                     stock = 42,
                     minStock = 10,
@@ -328,5 +525,10 @@ abstract class SodoyDatabase : RoomDatabase() {
         const val SETTING_INVOICE_FOOTER = "invoice_footer"
         const val SETTING_DEFAULT_DISCOUNT = "default_discount"
         const val SETTING_CURRENCY = "currency_symbol"
+        const val SETTING_QUOTE_MODE = "quote_display_mode"
+        const val SETTING_LAST_QUOTE_ID = "last_quote_id"
+        const val SETTING_DAILY_TARGET = "daily_target"
+        const val SETTING_ACTIVE_SR_ID = "active_sr_id"
+        const val SETTING_ACTIVE_SR_NAME = "active_sr_name"
     }
 }

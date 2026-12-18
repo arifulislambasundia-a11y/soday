@@ -132,10 +132,18 @@ fun OrderDetailScreen(
                         Text("দোকান: ${shop.name}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                         Text("মালিক: ${shop.ownerName} • ফোন: ${shop.phone}", style = MaterialTheme.typography.bodySmall)
                         Text("ঠিকানা: ${shop.address}", style = MaterialTheme.typography.bodySmall)
-                        Text("রুট: $routeLabel", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        Text("রুট: $routeLabel • SR: ${order.salesRepName}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                         if (order.note.isNotBlank()) {
                             Spacer(modifier = Modifier.height(4.dp))
                             Text("নোট: ${order.note}", style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (order.motivationalQuote.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "মেমো উক্তি: “${order.motivationalQuote}”",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
                         }
                     }
                 }

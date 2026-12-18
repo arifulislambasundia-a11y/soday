@@ -6,12 +6,16 @@ import androidx.room.withTransaction
 import com.example.data.local.SodoyDatabase
 import com.example.data.local.entity.AppSettingEntity
 import com.example.data.local.entity.AuditLogEntity
+import com.example.data.local.entity.MotivationalQuoteEntity
 import com.example.data.local.entity.OrderEntity
 import com.example.data.local.entity.OrderItemEntity
 import com.example.data.local.entity.PaymentEntity
 import com.example.data.local.entity.ProductEntity
 import com.example.data.local.entity.RouteEntity
+import com.example.data.local.entity.RouteScheduleOverrideEntity
+import com.example.data.local.entity.SalesRepEntity
 import com.example.data.local.entity.ShopEntity
+import com.example.data.local.entity.ShopVisitEntity
 import com.example.data.local.entity.StockMovementEntity
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -25,7 +29,7 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 data class SodoyBackupPayload(
-    val version: Int = 1,
+    val version: Int = 2,
     val exportedAt: Long = System.currentTimeMillis(),
     val routes: List<RouteEntity> = emptyList(),
     val shops: List<ShopEntity> = emptyList(),
@@ -35,7 +39,11 @@ data class SodoyBackupPayload(
     val payments: List<PaymentEntity> = emptyList(),
     val stockMovements: List<StockMovementEntity> = emptyList(),
     val auditLogs: List<AuditLogEntity> = emptyList(),
-    val settings: List<AppSettingEntity> = emptyList()
+    val settings: List<AppSettingEntity> = emptyList(),
+    val motivationalQuotes: List<MotivationalQuoteEntity> = emptyList(),
+    val routeOverrides: List<RouteScheduleOverrideEntity> = emptyList(),
+    val shopVisits: List<ShopVisitEntity> = emptyList(),
+    val salesReps: List<SalesRepEntity> = emptyList()
 )
 
 class BackupManager(
@@ -79,6 +87,7 @@ class BackupManager(
             }
 
             val payload = SodoyBackupPayload(
+                version = 2,
                 routes = database.routeDao().getAllRoutesSync(),
                 shops = portableShops,
                 products = portableProducts,
@@ -87,7 +96,11 @@ class BackupManager(
                 payments = database.paymentDao().getAllPaymentsSync(),
                 stockMovements = database.stockDao().getAllMovementsSync(),
                 auditLogs = database.auditLogDao().getAllLogsSync(),
-                settings = database.appSettingDao().getAllSettingsSync()
+                settings = database.appSettingDao().getAllSettingsSync(),
+                motivationalQuotes = database.motivationalQuoteDao().getAllQuotesSync(),
+                routeOverrides = database.routeOverrideDao().getAllOverridesSync(),
+                shopVisits = database.shopVisitDao().getAllVisitsSync(),
+                salesReps = database.salesRepDao().getAllSalesRepsSync()
             )
 
             val json = adapter.toJson(payload)
@@ -145,7 +158,6 @@ class BackupManager(
             val payload = jsonContent?.let { adapter.fromJson(it) }
                 ?: throw IllegalArgumentException("সঠিক সদয় ব্যাকআপ ফাইল পাওয়া যায়নি")
 
-            // Clean old unused image files before restoring
             imageStorage.getAllStoredImageFiles().forEach { existing ->
                 if (!restoredImagesMap.values.contains(existing.absolutePath)) {
                     existing.delete()
@@ -167,6 +179,10 @@ class BackupManager(
                 database.paymentDao().deleteAll()
                 database.orderDao().deleteAllOrderItems()
                 database.orderDao().deleteAllOrders()
+                database.shopVisitDao().deleteAll()
+                database.routeOverrideDao().deleteAll()
+                database.motivationalQuoteDao().deleteAll()
+                database.salesRepDao().deleteAll()
                 database.productDao().deleteAll()
                 database.shopDao().deleteAll()
                 database.appSettingDao().deleteAll()
@@ -181,6 +197,19 @@ class BackupManager(
                 if (payload.stockMovements.isNotEmpty()) database.stockDao().insertAll(payload.stockMovements)
                 if (payload.auditLogs.isNotEmpty()) database.auditLogDao().insertLogs(payload.auditLogs)
                 if (payload.settings.isNotEmpty()) database.appSettingDao().insertAll(payload.settings)
+                if (payload.motivationalQuotes.isNotEmpty()) {
+                    database.motivationalQuoteDao().insertAll(payload.motivationalQuotes)
+                }
+                if (payload.routeOverrides.isNotEmpty()) {
+                    database.routeOverrideDao().insertAll(payload.routeOverrides)
+                }
+                if (payload.shopVisits.isNotEmpty()) {
+                    database.shopVisitDao().insertAll(payload.shopVisits)
+                }
+                if (payload.salesReps.isNotEmpty()) {
+                    database.salesRepDao().insertAll(payload.salesReps)
+                }
+                SodoyDatabase.ensureDefaultQuotesAndRep(database)
             }
 
             "রিস্টোর সম্পন্ন: ${restoredShops.size} দোকান, ${restoredProducts.size} পণ্য, ${payload.orders.size} অর্ডার"

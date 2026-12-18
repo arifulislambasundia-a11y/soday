@@ -31,6 +31,7 @@ object SodoyRoutes {
 
     const val DAILY_REPORT = "daily_report"
     const val ROUTE_REPORT = "route_report"
+    const val ADVANCED_REPORTS = "advanced_reports"
     const val GLOBAL_SEARCH = "global_search"
     const val ADMIN_PANEL = "admin_panel"
 }

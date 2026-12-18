@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -19,11 +20,15 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.CalendarToday
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -33,6 +38,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.model.DailyReport
 import com.example.presentation.SodoyViewModel
 import com.example.ui.components.OrderStatusBadge
@@ -62,7 +69,17 @@ fun DailyReportScreen(
     var selectedEpochDay by remember { mutableLongStateOf(FormatUtils.todayEpochDay()) }
     var showDatePicker by remember { mutableStateOf(false) }
 
-    val report: DailyReport = remember(selectedEpochDay, viewModel.orders.value, viewModel.shops.value, viewModel.payments.value) {
+    val orders by viewModel.orders.collectAsStateWithLifecycle()
+    val shops by viewModel.shops.collectAsStateWithLifecycle()
+    val payments by viewModel.payments.collectAsStateWithLifecycle()
+    val visits by viewModel.shopVisits.collectAsStateWithLifecycle()
+    val savedReports by viewModel.savedDailyReports.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshSavedDailyReports()
+    }
+
+    val report: DailyReport = remember(selectedEpochDay, orders, shops, payments, visits) {
         viewModel.getDailyReport(selectedEpochDay)
     }
 
@@ -131,9 +148,16 @@ fun DailyReportScreen(
                 // Metrics
                 item {
                     SodoyCard {
+                        Text(
+                            text = "SR: ${report.salesRepName}" +
+                                if (report.routeLabel.isNotBlank()) " • ${report.routeLabel}" else "",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             ReportStat("মোট অর্ডার", "${report.totalOrders} টি")
-                            ReportStat("মোট বিক্রি", FormatUtils.formatMoney(report.totalSales, currencySymbol), MaterialTheme.colorScheme.primary)
+                            ReportStat("মোট নিট বিক্রি", FormatUtils.formatMoney(report.totalSales, currencySymbol), MaterialTheme.colorScheme.primary)
                         }
                         Spacer(modifier = Modifier.height(10.dp))
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -148,7 +172,7 @@ fun DailyReportScreen(
                     }
                 }
 
-                // Top Product
+                // Top Product Highlight
                 report.topProduct?.let { top ->
                     item {
                         SodoyCard(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)) {
@@ -163,6 +187,7 @@ fun DailyReportScreen(
                     }
                 }
 
+                // Generate PDF CTA
                 item {
                     Button(
                         onClick = { viewModel.generateDailyReportPdf(report) },
@@ -172,10 +197,68 @@ fun DailyReportScreen(
                             .testTag("daily_report_pdf_cta")
                     ) {
                         Icon(Icons.Default.PictureAsPdf, contentDescription = null)
-                        Text("দৈনিক রিপোর্ট PDF হিসেবে সেভ / শেয়ার", modifier = Modifier.padding(start = 8.dp))
+                        Text(
+                            "পণ্যভিত্তিক দৈনিক রিপোর্ট PDF তৈরি ও সংরক্ষণ",
+                            modifier = Modifier.padding(start = 8.dp)
+                        )
                     }
                 }
 
+                // Product-wise Summary Table
+                item {
+                    SodoyCard {
+                        Text(
+                            text = "পণ্যভিত্তিক বিক্রয় সারসংক্ষেপ (${report.topProducts.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        if (report.topProducts.isEmpty()) {
+                            Text(
+                                text = "এই তারিখে কোনো পণ্য বিক্রি হয়নি।",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("পণ্য", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.4f))
+                                Text("পরিমাণ", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.8f))
+                                Text("মোট", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            }
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                            report.topProducts.forEachIndexed { idx, prod ->
+                                if (idx > 0) HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = prod.productName,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(1.4f)
+                                    )
+                                    Text(
+                                        text = "${prod.totalQuantity} ${prod.unit}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(0.8f)
+                                    )
+                                    Text(
+                                        text = FormatUtils.formatMoney(prod.totalAmount, currencySymbol),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Orders on Selected Date
                 item {
                     Text(
                         text = "এই দিনের অর্ডারসমূহ (${report.orders.size})",
@@ -210,6 +293,73 @@ fun DailyReportScreen(
                         }
                     }
                 }
+
+                // Saved Internal Daily Report Archive
+                item {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "সংরক্ষিত পূর্ববর্তী ডেইলি রিপোর্ট (${savedReports.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                if (savedReports.isEmpty()) {
+                    item {
+                        SodoyCard {
+                            Text(
+                                text = "এখনো কোনো ডেইলি PDF রিপোর্ট সংরক্ষিত হয়নি। উপরের বাটনে ক্লিক করে সংরক্ষণ করুন।",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                } else {
+                    items(savedReports, key = { it.filePath }) { saved ->
+                        SodoyCard(contentPadding = PaddingValues(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = saved.fileName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "তারিখ: ${saved.dateLabel} • ${(saved.sizeBytes / 1024).coerceAtLeast(1)} KB",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Row {
+                                    IconButton(
+                                        onClick = { viewModel.openSavedDailyReport(saved.filePath) },
+                                        modifier = Modifier.testTag("open_saved_report_${saved.dateLabel}")
+                                    ) {
+                                        Icon(Icons.Default.FolderOpen, contentDescription = "খুলুন", modifier = Modifier.size(20.dp))
+                                    }
+                                    IconButton(
+                                        onClick = { viewModel.reExportSavedDailyReportToDownloads(saved.filePath) },
+                                        modifier = Modifier.testTag("download_saved_report_${saved.dateLabel}")
+                                    ) {
+                                        Icon(Icons.Default.Download, contentDescription = "ডাউনলোড করুন", modifier = Modifier.size(20.dp))
+                                    }
+                                    IconButton(
+                                        onClick = { viewModel.shareSavedDailyReport(saved.filePath) },
+                                        modifier = Modifier.testTag("share_saved_report_${saved.dateLabel}")
+                                    ) {
+                                        Icon(Icons.Default.Share, contentDescription = "শেয়ার করুন", modifier = Modifier.size(20.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item { Spacer(modifier = Modifier.height(24.dp)) }
             }
         }
     }

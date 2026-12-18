@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AddShoppingCart
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Storefront
@@ -72,6 +73,7 @@ fun ShopDetailScreen(
     onEditShop: (Long) -> Unit,
     onNewOrder: (Long) -> Unit,
     onCollectDue: (Long) -> Unit,
+    onRecordVisit: (ShopEntity) -> Unit = {},
     onOrderClick: (Long) -> Unit
 ) {
     val context = LocalContext.current
@@ -113,12 +115,13 @@ fun ShopDetailScreen(
             return@Scaffold
         }
 
-        val routeBn = RouteDay.fromName(shop.routeName).let { "${it.banglaName} (${it.routeName})" }
+        val routeBn = RouteDay.fromName(shop.routeName).let { "${it.routeNumber}: ${it.banglaName} (${it.routeName})" }
         val totalOrders = stats?.totalOrders ?: orders.size
         val totalSales = stats?.totalSales ?: orders.sumOf { it.order.netTotal }
         val totalPaid = stats?.totalPaid ?: payments.sumOf { it.amount }
         val totalDue = stats?.totalDue ?: (shop.openingDue + orders.sumOf { it.order.dueAmount })
         val lastOrderDate = stats?.lastOrderDate ?: orders.maxOfOrNull { it.order.createdAt }
+        val lastVisitDate = stats?.lastVisitDate ?: lastOrderDate
 
         Box(
             modifier = Modifier
@@ -197,23 +200,39 @@ fun ShopDetailScreen(
                             )
                         }
 
-                        if (shop.latitude != null && shop.longitude != null) {
-                            Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             OutlinedButton(
-                                onClick = {
-                                    LocationHelper.openInGoogleMaps(
-                                        context,
-                                        shop.latitude,
-                                        shop.longitude,
-                                        shop.name
-                                    )
-                                },
+                                onClick = { onRecordVisit(shop) },
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("open_in_google_maps_button")
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("shop_record_visit_button")
                             ) {
-                                Icon(Icons.Default.Map, contentDescription = null)
-                                Text("Google Maps-এ লোকেশন খুলুন", modifier = Modifier.padding(start = 8.dp))
+                                Icon(Icons.Default.LocationOn, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Text("ভিজিট রেকর্ড", modifier = Modifier.padding(start = 6.dp))
+                            }
+                            if (shop.latitude != null && shop.longitude != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        LocationHelper.openInGoogleMaps(
+                                            context,
+                                            shop.latitude,
+                                            shop.longitude,
+                                            shop.name
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("open_in_google_maps_button")
+                                ) {
+                                    Icon(Icons.Default.Map, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Text("Google Maps", modifier = Modifier.padding(start = 6.dp))
+                                }
                             }
                         }
                     }
@@ -237,6 +256,11 @@ fun ShopDetailScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Text(
+                            text = "সর্বশেষ ভিজিট: ${lastVisitDate?.let { FormatUtils.formatDateTime(it) } ?: "এখনো ভিজিট হয়নি"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
 
@@ -250,6 +274,7 @@ fun ShopDetailScreen(
                             onClick = { onNewOrder(shop.id) },
                             modifier = Modifier
                                 .weight(1f)
+                                .height(48.dp)
                                 .testTag("shop_detail_new_order_button")
                         ) {
                             Icon(Icons.Default.AddShoppingCart, contentDescription = null)
@@ -259,6 +284,7 @@ fun ShopDetailScreen(
                             onClick = { onCollectDue(shop.id) },
                             modifier = Modifier
                                 .weight(1f)
+                                .height(48.dp)
                                 .testTag("shop_detail_collect_due_button")
                         ) {
                             Icon(Icons.Default.AccountBalanceWallet, contentDescription = null)

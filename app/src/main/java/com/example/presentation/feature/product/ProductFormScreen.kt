@@ -2,6 +2,7 @@ package com.example.presentation.feature.product
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -26,6 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
@@ -70,9 +72,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.entity.ProductEntity
 import com.example.presentation.SodoyViewModel
 import com.example.ui.components.CameraXCaptureDialog
+import com.example.ui.components.ImageCropDialog
 import com.example.ui.components.LocalImageThumbnail
 import com.example.ui.components.ProductImageZoomDialog
 import com.example.ui.components.SodoyCard
+import com.example.ui.theme.DueRed
+import com.example.ui.theme.SuccessGreen
+import com.example.utils.FormatUtils
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -112,6 +118,9 @@ fun ProductFormScreen(
     var category by rememberSaveable { mutableStateOf("মুদি পণ্য") }
     var unit by rememberSaveable { mutableStateOf("পিস") }
     var priceText by rememberSaveable { mutableStateOf("") }
+    var purchasePriceText by rememberSaveable { mutableStateOf("0") }
+    var unitsPerPackText by rememberSaveable { mutableStateOf("1") }
+    var packUnitLabel by rememberSaveable { mutableStateOf("কার্টন") }
     var discountText by rememberSaveable { mutableStateOf(defaultDiscount.toString()) }
     var stockText by rememberSaveable { mutableStateOf("0") }
     var minStockText by rememberSaveable { mutableStateOf("5") }
@@ -122,6 +131,7 @@ fun ProductFormScreen(
     var showCameraDialog by remember { mutableStateOf(false) }
     var cameraTempPath by rememberSaveable { mutableStateOf<String?>(null) }
     var isProcessingImage by remember { mutableStateOf(false) }
+    var editableBitmapForCrop by remember { mutableStateOf<Bitmap?>(null) }
     var showZoomDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
@@ -134,6 +144,9 @@ fun ProductFormScreen(
             category = existingProduct.category
             unit = existingProduct.unit
             priceText = existingProduct.price.toString()
+            purchasePriceText = existingProduct.purchasePrice.toString()
+            unitsPerPackText = existingProduct.unitsPerPack.toString()
+            packUnitLabel = existingProduct.packUnitLabel
             discountText = existingProduct.discountPercent.toString()
             stockText = existingProduct.stock.toString()
             minStockText = existingProduct.minStock.toString()
@@ -143,37 +156,40 @@ fun ProductFormScreen(
         }
     }
 
-    fun handlePickedUri(uri: Uri?) {
+    fun handlePickedUriForCrop(uri: Uri?) {
         if (uri == null) return
         scope.launch {
             isProcessingImage = true
-            val saved = viewModel.compressPickedImage(uri, isProduct = true, oldPath = imagePath)
+            val bmp = viewModel.loadEditableBitmap(uri)
             isProcessingImage = false
-            if (saved != null) {
-                imagePath = saved
-                viewModel.emitMessage("ছবি যুক্ত করা হয়েছে")
+            if (bmp != null) {
+                editableBitmapForCrop = bmp
             } else {
-                viewModel.emitMessage("ছবি পড়া বা সংরক্ষণ করা যায়নি", isError = true)
+                // Direct permanent copy fallback if editable decode fails
+                isProcessingImage = true
+                val saved = viewModel.compressPickedImage(uri, isProduct = true, oldPath = imagePath)
+                isProcessingImage = false
+                if (saved != null) {
+                    imagePath = saved
+                    viewModel.emitMessage("ছবি যুক্ত করা হয়েছে")
+                } else {
+                    viewModel.emitMessage("ছবি পড়া বা সংরক্ষণ করা যায়নি", isError = true)
+                }
             }
         }
     }
 
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri -> handlePickedUri(uri) }
-
-    val documentImageLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri -> handlePickedUri(uri) }
-
-    val systemCameraLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.TakePicture()
-    ) { success ->
-        val path = cameraTempPath
-        if (success && !path.isNullOrBlank()) {
-            scope.launch {
+    fun handleCapturedFileForCrop(file: File) {
+        scope.launch {
+            isProcessingImage = true
+            val bmp = viewModel.loadEditableBitmapFromFile(file)
+            isProcessingImage = false
+            if (bmp != null) {
+                runCatching { file.delete() }
+                editableBitmapForCrop = bmp
+            } else {
                 isProcessingImage = true
-                val saved = viewModel.compressCameraFile(File(path), isProduct = true, oldPath = imagePath)
+                val saved = viewModel.compressCameraFile(file, isProduct = true, oldPath = imagePath)
                 isProcessingImage = false
                 if (saved != null) {
                     imagePath = saved
@@ -182,6 +198,23 @@ fun ProductFormScreen(
                     viewModel.emitMessage("ক্যামেরার ছবি সংরক্ষণ করা যায়নি", isError = true)
                 }
             }
+        }
+    }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri -> handlePickedUriForCrop(uri) }
+
+    val documentImageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri -> handlePickedUriForCrop(uri) }
+
+    val systemCameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val path = cameraTempPath
+        if (success && !path.isNullOrBlank()) {
+            handleCapturedFileForCrop(File(path))
         }
     }
 
@@ -255,9 +288,9 @@ fun ProductFormScreen(
                     }
                 }
 
-                // Local Product Image Management (No URL, Gallery / File Browser / Camera / Remove)
+                // Permanent Local Image + Interactive Crop/Rotate/Resize
                 SodoyCard {
-                    Text("পণ্যের ছবি (অফলাইন লোকাল স্টোরেজ)", style = MaterialTheme.typography.titleSmall)
+                    Text("পণ্যের ছবি (স্থায়ী লোকাল স্টোরেজ ও ক্রপ)", style = MaterialTheme.typography.titleSmall)
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -330,14 +363,30 @@ fun ProductFormScreen(
                                 }
                             }
                             if (!imagePath.isNullOrBlank()) {
-                                TextButton(
-                                    onClick = {
-                                        viewModel.deleteImageFile(imagePath)
-                                        imagePath = null
-                                    },
-                                    modifier = Modifier.testTag("product_remove_image_button")
-                                ) {
-                                    Text("ছবি মুছুন", color = MaterialTheme.colorScheme.error)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(
+                                        onClick = {
+                                            scope.launch {
+                                                isProcessingImage = true
+                                                val bmp = viewModel.loadEditableBitmapFromFile(File(imagePath!!))
+                                                isProcessingImage = false
+                                                if (bmp != null) editableBitmapForCrop = bmp
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("product_recrop_image_button")
+                                    ) {
+                                        Icon(Icons.Default.Crop, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Text("ক্রপ/রোটেট", modifier = Modifier.padding(start = 4.dp))
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            viewModel.deleteImageFile(imagePath)
+                                            imagePath = null
+                                        },
+                                        modifier = Modifier.testTag("product_remove_image_button")
+                                    ) {
+                                        Text("মুছুন", color = MaterialTheme.colorScheme.error)
+                                    }
                                 }
                             }
                         }
@@ -382,11 +431,14 @@ fun ProductFormScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedTextField(
-                        value = unit,
-                        onValueChange = { unit = it },
-                        label = { Text("ইউনিট (পিস/কেজি) *") },
+                        value = purchasePriceText,
+                        onValueChange = { purchasePriceText = it },
+                        label = { Text("ক্রয়মূল্য (৳)") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("product_purchase_price_input")
                     )
                     OutlinedTextField(
                         value = priceText,
@@ -397,6 +449,47 @@ fun ProductFormScreen(
                         modifier = Modifier
                             .weight(1f)
                             .testTag("product_price_input")
+                    )
+                }
+
+                val buyP = purchasePriceText.toDoubleOrNull() ?: 0.0
+                val sellP = priceText.toDoubleOrNull() ?: 0.0
+                if (sellP > 0 && buyP > 0) {
+                    val profit = sellP - buyP
+                    val marginPct = (profit / sellP) * 100.0
+                    Text(
+                        text = "প্রতি ইউনিট লাভ: ${FormatUtils.formatMoney(profit)} (${String.format("%.1f", marginPct)}% মার্জিন)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (profit >= 0) SuccessGreen else DueRed
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = unit,
+                        onValueChange = { unit = it },
+                        label = { Text("খুচরা ইউনিট (পিস/কেজি) *") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = packUnitLabel,
+                        onValueChange = { packUnitLabel = it },
+                        label = { Text("প্যাকেট/কার্টন নাম") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = unitsPerPackText,
+                        onValueChange = { unitsPerPackText = it },
+                        label = { Text("প্রতি প্যাকেটে পিস") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(0.9f)
                     )
                 }
 
@@ -455,6 +548,8 @@ fun ProductFormScreen(
                 Button(
                     onClick = {
                         val price = priceText.toDoubleOrNull()
+                        val purchasePrice = purchasePriceText.toDoubleOrNull() ?: 0.0
+                        val unitsPerPack = (unitsPerPackText.toIntOrNull() ?: 1).coerceAtLeast(1)
                         val discount = discountText.toDoubleOrNull() ?: 0.0
                         val stock = stockText.toIntOrNull()
                         val minStock = minStockText.toIntOrNull() ?: 5
@@ -464,7 +559,8 @@ fun ProductFormScreen(
                             sku.isBlank() -> validationError = "প্রোডাক্ট SKU কোড লিখুন"
                             category.isBlank() -> validationError = "ক্যাটাগরি লিখুন"
                             unit.isBlank() -> validationError = "ইউনিট লিখুন"
-                            price == null || price <= 0.0 -> validationError = "সঠিক দাম দিন (০-এর বেশি)"
+                            purchasePrice < 0.0 -> validationError = "ক্রয়মূল্য ঋণাত্মক হতে পারবে না"
+                            price == null || price <= 0.0 -> validationError = "সঠিক বিক্রয় মূল্য দিন (০-এর বেশি)"
                             discount < 0.0 || discount > 100.0 -> validationError = "ডিসকাউন্ট ০ থেকে ১০০%-এর মধ্যে দিন"
                             stock == null || stock < 0 -> validationError = "সঠিক স্টক সংখ্যা দিন"
                             minStock < 0 -> validationError = "ন্যূনতম স্টক ০ বা তার বেশি হতে হবে"
@@ -483,6 +579,9 @@ fun ProductFormScreen(
                                     category = category.trim(),
                                     unit = unit.trim(),
                                     price = price,
+                                    purchasePrice = purchasePrice,
+                                    unitsPerPack = unitsPerPack,
+                                    packUnitLabel = packUnitLabel.trim().ifBlank { "কার্টন" },
                                     discountPercent = discount,
                                     stock = stock,
                                     minStock = minStock,
@@ -507,22 +606,47 @@ fun ProductFormScreen(
         }
     }
 
+    editableBitmapForCrop?.let { bmp ->
+        ImageCropDialog(
+            bitmap = bmp,
+            onDismiss = {
+                editableBitmapForCrop = null
+                bmp.recycle()
+            },
+            onConfirm = { cropSquare, zoom, offsetX, offsetY, rotationDegrees, maxDim ->
+                scope.launch {
+                    isProcessingImage = true
+                    val saved = viewModel.saveEditedImage(
+                        bitmap = bmp,
+                        isProduct = true,
+                        cropSquare = cropSquare,
+                        zoom = zoom,
+                        offsetFractionX = offsetX,
+                        offsetFractionY = offsetY,
+                        rotationDegrees = rotationDegrees,
+                        maxOutputDim = maxDim,
+                        oldPath = imagePath
+                    )
+                    isProcessingImage = false
+                    editableBitmapForCrop = null
+                    bmp.recycle()
+                    if (saved != null) {
+                        imagePath = saved
+                        viewModel.emitMessage("ছবি স্থায়ীভাবে সংরক্ষিত হয়েছে")
+                    } else {
+                        viewModel.emitMessage("ছবি সংরক্ষণ করা যায়নি", isError = true)
+                    }
+                }
+            }
+        )
+    }
+
     if (showCameraDialog && cameraTempPath != null) {
         CameraXCaptureDialog(
             outputFile = File(cameraTempPath!!),
             onCaptured = { file ->
                 showCameraDialog = false
-                scope.launch {
-                    isProcessingImage = true
-                    val saved = viewModel.compressCameraFile(file, isProduct = true, oldPath = imagePath)
-                    isProcessingImage = false
-                    if (saved != null) {
-                        imagePath = saved
-                        viewModel.emitMessage("ছবি যুক্ত করা হয়েছে")
-                    } else {
-                        viewModel.emitMessage("ছবি সংরক্ষণ করা যায়নি", isError = true)
-                    }
-                }
+                handleCapturedFileForCrop(file)
             },
             onFallbackToSystemCamera = {
                 showCameraDialog = false

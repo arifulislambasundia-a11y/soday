@@ -62,7 +62,8 @@ fun SettingsScreen(
     lastBackupAt: Long,
     viewModel: SodoyViewModel,
     onOpenAdminPanel: () -> Unit,
-    onOpenDueCollection: () -> Unit
+    onOpenDueCollection: () -> Unit,
+    onOpenAdvancedReports: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var showClearDemoDialog by remember { mutableStateOf(false) }
@@ -233,6 +234,23 @@ fun SettingsScreen(
                         Column {
                             Text("বাকি আদায় ও পেমেন্ট হিস্ট্রি", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             Text("দোকানের বকেয়া সংগ্রহ ও জমার হিসাব", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
+                    }
+                }
+            }
+
+            // Advanced Reports Link
+            item {
+                SodoyCard(onClick = onOpenAdvancedReports, modifier = Modifier.testTag("settings_advanced_reports_card")) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("উন্নত সেলস রিপোর্ট (Analytics)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text("সাপ্তাহিক, মাসিক, কাস্টম তারিখ, পণ্য, দোকান ও SR রিপোর্ট", style = MaterialTheme.typography.bodySmall)
                         }
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
                     }

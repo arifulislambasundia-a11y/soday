@@ -1,5 +1,6 @@
 package com.example.data.local.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.ForeignKey
@@ -12,7 +13,9 @@ data class RouteEntity(
     @PrimaryKey val name: String,
     val banglaName: String,
     val sortOrder: Int,
-    val isActive: Boolean = true
+    val isActive: Boolean = true,
+    @ColumnInfo(defaultValue = "''") val routeNumber: String = "",
+    @ColumnInfo(defaultValue = "''") val customNote: String = ""
 )
 
 @Entity(
@@ -56,7 +59,10 @@ data class ProductEntity(
     val imagePath: String? = null,
     val isActive: Boolean = true,
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(defaultValue = "0.0") val purchasePrice: Double = 0.0,
+    @ColumnInfo(defaultValue = "1") val unitsPerPack: Int = 1,
+    @ColumnInfo(defaultValue = "'কার্টন'") val packUnitLabel: String = "কার্টন"
 )
 
 @Entity(
@@ -91,7 +97,10 @@ data class OrderEntity(
     val dueAmount: Double,
     val status: String, // PAID, PARTIAL, DUE
     val note: String = "",
-    val syncStatus: String = "LOCAL_ONLY" // Extendable hook for future optional sync
+    val syncStatus: String = "LOCAL_ONLY", // Extendable hook for future optional sync
+    @ColumnInfo(defaultValue = "1") val salesRepId: Long = 1L,
+    @ColumnInfo(defaultValue = "'আরিফুল ইসলাম'") val salesRepName: String = "আরিফুল ইসলাম",
+    @ColumnInfo(defaultValue = "''") val motivationalQuote: String = ""
 )
 
 @Entity(
@@ -191,6 +200,64 @@ data class AppSettingEntity(
     val value: String
 )
 
+@Entity(tableName = "motivational_quotes")
+data class MotivationalQuoteEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val text: String,
+    val isActive: Boolean = true,
+    val sortOrder: Int = 0,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "route_overrides")
+data class RouteScheduleOverrideEntity(
+    @PrimaryKey val dateEpochDay: Long,
+    val assignedRouteName: String?,
+    val isHoliday: Boolean = false,
+    val note: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "shop_visits",
+    foreignKeys = [
+        ForeignKey(
+            entity = ShopEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["shopId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("shopId"), Index("visitDateEpochDay")]
+)
+data class ShopVisitEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val shopId: Long,
+    val routeName: String,
+    val visitDateEpochDay: Long,
+    val visitedAt: Long = System.currentTimeMillis(),
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val distanceMeters: Double? = null,
+    val visitType: String, // GPS_CHECK_IN, ORDER_TAKEN, MANUAL_VISIT
+    val note: String = ""
+)
+
+@Entity(tableName = "sales_reps")
+data class SalesRepEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val name: String,
+    val phone: String = "",
+    val assignedRouteName: String = "",
+    val dailyTarget: Double = 15000.0,
+    val isActive: Boolean = true,
+    val canGiveDiscount: Boolean = true,
+    val canEditOrders: Boolean = true,
+    val canExportReports: Boolean = true,
+    val canViewPurchasePrice: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
 data class OrderWithDetails(
     @Embedded val order: OrderEntity,
     @Relation(
@@ -221,4 +288,13 @@ data class StockMovementWithProduct(
         entityColumn = "id"
     )
     val product: ProductEntity
+)
+
+data class ShopVisitWithShop(
+    @Embedded val visit: ShopVisitEntity,
+    @Relation(
+        parentColumn = "shopId",
+        entityColumn = "id"
+    )
+    val shop: ShopEntity
 )
