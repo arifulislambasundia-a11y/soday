@@ -14,9 +14,9 @@ object SodoyRoutes {
     const val SHOP_DETAIL = "shop_detail/{shopId}"
     fun shopDetail(shopId: Long): String = "shop_detail/$shopId"
 
-    const val PRODUCT_FORM = "product_form?productId={productId}"
-    fun productForm(productId: Long? = null): String =
-        if (productId != null) "product_form?productId=$productId" else "product_form?productId=-1"
+    const val PRODUCT_FORM = "product_form?productId={productId}&lockOnExit={lockOnExit}"
+    fun productForm(productId: Long? = null, lockOnExit: Boolean = true): String =
+        "product_form?productId=${productId ?: -1L}&lockOnExit=$lockOnExit"
 
     const val NEW_ORDER = "new_order?shopId={shopId}&editOrderId={editOrderId}"
     fun newOrder(shopId: Long? = null, editOrderId: Long? = null): String =

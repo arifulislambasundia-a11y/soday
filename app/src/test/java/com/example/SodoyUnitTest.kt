@@ -143,4 +143,63 @@ class SodoyUnitTest {
         val randomPick = SodoyRepository.selectQuoteCandidate(quotes, 2L, QuoteDisplayMode.RANDOM) { 0 }
         assertNotEquals(2L, randomPick?.id)
     }
+
+    @Test
+    fun `admin security stays unlocked during external picker flow and expires after inactivity timeout`() {
+        var now = 1_000_000L
+        val security = AdminSecurityManager(sessionPrefs = null, clock = { now })
+
+        assertTrue(security.verifyPassword("544154Ariful"))
+        assertTrue(security.isUnlocked.value)
+
+        // Launch Gallery / Camera external picker
+        security.beginExternalFlow()
+        assertTrue(security.isExternalFlowActive())
+
+        // Even if user spends 6 minutes browsing Gallery photos, external flow keeps session valid
+        now += 6 * 60 * 1000L
+        assertTrue(security.checkSessionValid())
+        assertTrue(security.isUnlocked.value)
+
+        // Returning from Gallery refreshes activity timestamp and ends external flow
+        security.endExternalFlow()
+        assertFalse(security.isExternalFlowActive())
+        assertTrue(security.checkSessionValid())
+
+        // After 5+ minutes of true inactivity (outside external flow), session locks automatically
+        now += 5 * 60 * 1000L + 1L
+        assertFalse(security.checkSessionValid())
+        assertFalse(security.isUnlocked.value)
+    }
+
+    @Test
+    fun `admin security restores via SavedStateHandle and revokes cleanly when edit session ends`() {
+        var now = 2_000_000L
+        val security = AdminSecurityManager(sessionPrefs = null, clock = { now })
+
+        // Cold start must remain locked
+        assertFalse(security.isUnlocked.value)
+
+        // Ignored when SavedStateHandle flag is false
+        security.restoreFromSavedState(false)
+        assertFalse(security.isUnlocked.value)
+
+        // Restores active edit session after Activity recreation (e.g. gallery return / config change)
+        security.restoreFromSavedState(true)
+        assertTrue(security.isUnlocked.value)
+        assertTrue(security.checkSessionValid())
+
+        // External picker launched inside restored edit session stays authorized
+        security.beginExternalFlow()
+        assertTrue(security.isExternalFlowActive())
+        now += 2 * 60 * 1000L
+        assertTrue(security.checkSessionValid())
+        security.endExternalFlow()
+        assertTrue(security.isUnlocked.value)
+
+        // Leaving ProductEditScreen revokes session authorization
+        security.lock()
+        assertFalse(security.isUnlocked.value)
+        assertFalse(security.checkSessionValid())
+    }
 }

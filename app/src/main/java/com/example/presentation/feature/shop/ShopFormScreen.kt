@@ -153,15 +153,22 @@ fun ShopFormScreen(
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri -> handlePickedUri(uri) }
+    ) { uri ->
+        viewModel.endExternalPickerSession()
+        handlePickedUri(uri)
+    }
 
     val documentImageLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
-    ) { uri -> handlePickedUri(uri) }
+    ) { uri ->
+        viewModel.endExternalPickerSession()
+        handlePickedUri(uri)
+    }
 
     val systemCameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
+        viewModel.endExternalPickerSession()
         val path = cameraTempPath
         if (success && !path.isNullOrBlank()) {
             scope.launch {
@@ -182,13 +189,18 @@ fun ShopFormScreen(
         val tempFile = viewModel.imageStorage.createTempCameraFile()
         cameraTempPath = tempFile.absolutePath
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", tempFile)
+        viewModel.beginExternalPickerSession()
         runCatching { systemCameraLauncher.launch(uri) }
-            .onFailure { viewModel.emitMessage("ক্যামেরা অ্যাপ খোলা যায়নি", isError = true) }
+            .onFailure {
+                viewModel.endExternalPickerSession()
+                viewModel.emitMessage("ক্যামেরা অ্যাপ খোলা যায়নি", isError = true)
+            }
     }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
+        viewModel.endExternalPickerSession()
         if (granted) {
             val file = viewModel.imageStorage.createTempCameraFile()
             cameraTempPath = file.absolutePath
@@ -201,6 +213,7 @@ fun ShopFormScreen(
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { perms ->
+        viewModel.endExternalPickerSession()
         val granted = perms[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             perms[Manifest.permission.ACCESS_COARSE_LOCATION] == true
         if (granted) {
@@ -302,12 +315,17 @@ fun ShopFormScreen(
                             ) {
                                 OutlinedButton(
                                     onClick = {
+                                        viewModel.beginExternalPickerSession()
                                         runCatching {
                                             photoPickerLauncher.launch(
                                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                             )
                                         }.onFailure {
-                                            documentImageLauncher.launch(arrayOf("image/*"))
+                                            runCatching { documentImageLauncher.launch(arrayOf("image/*")) }
+                                                .onFailure {
+                                                    viewModel.endExternalPickerSession()
+                                                    viewModel.emitMessage("গ্যালারি খোলা যায়নি", isError = true)
+                                                }
                                         }
                                     }
                                 ) {
@@ -316,8 +334,12 @@ fun ShopFormScreen(
                                 }
                                 OutlinedButton(
                                     onClick = {
+                                        viewModel.beginExternalPickerSession()
                                         runCatching { documentImageLauncher.launch(arrayOf("image/*")) }
-                                            .onFailure { viewModel.emitMessage("ফাইল পিকার খোলা যায়নি", isError = true) }
+                                            .onFailure {
+                                                viewModel.endExternalPickerSession()
+                                                viewModel.emitMessage("ফাইল পিকার খোলা যায়নি", isError = true)
+                                            }
                                     }
                                 ) {
                                     Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -334,6 +356,7 @@ fun ShopFormScreen(
                                             cameraTempPath = file.absolutePath
                                             showCameraDialog = true
                                         } else {
+                                            viewModel.beginExternalPickerSession()
                                             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                                         }
                                     }
@@ -486,6 +509,7 @@ fun ShopFormScreen(
                                         }
                                     }
                                 } else {
+                                    viewModel.beginExternalPickerSession()
                                     locationPermissionLauncher.launch(
                                         arrayOf(
                                             Manifest.permission.ACCESS_FINE_LOCATION,

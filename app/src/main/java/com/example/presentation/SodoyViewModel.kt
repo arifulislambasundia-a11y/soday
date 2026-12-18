@@ -3,9 +3,12 @@ package com.example.presentation
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.CreationExtras
 import com.example.data.local.UserPreferencesRepository
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.MotivationalQuoteEntity
@@ -70,8 +73,14 @@ class SodoyViewModel(
     val imageStorage: ImageStorageManager,
     private val pdfGenerator: PdfGenerator,
     private val backupManager: BackupManager,
-    val adminSecurity: AdminSecurityManager
+    val adminSecurity: AdminSecurityManager,
+    private val savedStateHandle: SavedStateHandle = SavedStateHandle()
 ) : ViewModel() {
+
+    companion object {
+        private const val KEY_EDIT_SESSION_AUTHORIZED = "sodoy_edit_session_authorized"
+        private const val KEY_IMAGE_PICKER_IN_PROGRESS = "sodoy_image_picker_in_progress"
+    }
 
     private val _uiEvents = MutableSharedFlow<UiEvent>()
     val uiEvents = _uiEvents.asSharedFlow()
@@ -87,6 +96,10 @@ class SodoyViewModel(
 
     private val _savedDailyReports = MutableStateFlow<List<SavedDailyReportFile>>(emptyList())
     val savedDailyReports: StateFlow<List<SavedDailyReportFile>> = _savedDailyReports.asStateFlow()
+
+    // Image picker state kept strictly separate from admin authentication state
+    val isImagePickerInProgress: StateFlow<Boolean> = savedStateHandle
+        .getStateFlow(KEY_IMAGE_PICKER_IN_PROGRESS, false)
 
     val themeMode: StateFlow<ThemeMode> = prefs.themeMode
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ThemeMode.SYSTEM)
@@ -201,6 +214,11 @@ class SodoyViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardSummary())
 
     init {
+        if (savedStateHandle.get<Boolean>(KEY_EDIT_SESSION_AUTHORIZED) == true) {
+            adminSecurity.restoreFromSavedState(true)
+        } else if (adminSecurity.isUnlocked.value) {
+            savedStateHandle[KEY_EDIT_SESSION_AUTHORIZED] = true
+        }
         refreshSavedDailyReports()
     }
 
@@ -246,15 +264,45 @@ class SodoyViewModel(
     }
 
     fun verifyAdminPassword(password: String): Boolean {
-        return adminSecurity.verifyPassword(password)
+        val matched = adminSecurity.verifyPassword(password)
+        if (matched) {
+            savedStateHandle[KEY_EDIT_SESSION_AUTHORIZED] = true
+        }
+        return matched
     }
 
     fun lockAdmin() {
+        savedStateHandle[KEY_EDIT_SESSION_AUTHORIZED] = false
+        savedStateHandle[KEY_IMAGE_PICKER_IN_PROGRESS] = false
         adminSecurity.lock()
+    }
+
+    fun endProtectedEditSession() {
+        lockAdmin()
     }
 
     fun touchAdminSession() {
         adminSecurity.recordActivity()
+        if (!adminSecurity.isUnlocked.value) {
+            savedStateHandle[KEY_EDIT_SESSION_AUTHORIZED] = false
+        }
+    }
+
+    fun checkAdminSession(): Boolean {
+        val valid = adminSecurity.checkSessionValid()
+        savedStateHandle[KEY_EDIT_SESSION_AUTHORIZED] = valid
+        return valid
+    }
+
+    fun beginExternalPickerSession() {
+        savedStateHandle[KEY_IMAGE_PICKER_IN_PROGRESS] = true
+        adminSecurity.beginExternalFlow()
+    }
+
+    fun endExternalPickerSession() {
+        savedStateHandle[KEY_IMAGE_PICKER_IN_PROGRESS] = false
+        adminSecurity.endExternalFlow()
+        savedStateHandle[KEY_EDIT_SESSION_AUTHORIZED] = adminSecurity.isUnlocked.value
     }
 
     // --- GPS Location & Shop Visits ---
@@ -339,7 +387,7 @@ class SodoyViewModel(
     // --- Product Operations (Admin Only) ---
 
     fun saveProduct(product: ProductEntity, onSuccess: (Long) -> Unit = {}) = viewModelScope.launch {
-        if (!adminSecurity.checkSessionValid()) {
+        if (!checkAdminSession()) {
             _uiEvents.emit(UiEvent.ShowMessage("পণ্য যোগ বা এডিট করতে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
             return@launch
         }
@@ -358,9 +406,10 @@ class SodoyViewModel(
         productId: Long,
         newPrice: Double,
         newDiscountPercent: Double,
-        newPurchasePrice: Double? = null
+        newPurchasePrice: Double? = null,
+        revokeAfter: Boolean = false
     ) = viewModelScope.launch {
-        if (!adminSecurity.checkSessionValid()) {
+        if (!checkAdminSession()) {
             _uiEvents.emit(UiEvent.ShowMessage("পণ্যের দাম পরিবর্তন করতে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
             return@launch
         }
@@ -377,6 +426,7 @@ class SodoyViewModel(
                 purchasePrice = newPurchasePrice ?: existing.purchasePrice
             )
         ).onSuccess {
+            if (revokeAfter) lockAdmin()
             _uiEvents.emit(UiEvent.ShowMessage("পণ্যের দাম আপডেট হয়েছে"))
         }.onFailure { e ->
             _uiEvents.emit(UiEvent.ShowMessage(e.message ?: "দাম আপডেট ব্যর্থ", isError = true))
@@ -384,7 +434,7 @@ class SodoyViewModel(
     }
 
     fun toggleProductActive(product: ProductEntity) = viewModelScope.launch {
-        if (!adminSecurity.checkSessionValid()) {
+        if (!checkAdminSession()) {
             _uiEvents.emit(UiEvent.ShowMessage("পণ্যের স্ট্যাটাস পরিবর্তনে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
             return@launch
         }
@@ -400,7 +450,7 @@ class SodoyViewModel(
     }
 
     fun deleteProduct(product: ProductEntity, onSuccess: () -> Unit = {}) = viewModelScope.launch {
-        if (!adminSecurity.checkSessionValid()) {
+        if (!checkAdminSession()) {
             _uiEvents.emit(UiEvent.ShowMessage("পণ্য মুছতে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
             return@launch
         }
@@ -415,26 +465,32 @@ class SodoyViewModel(
             }
     }
 
-    fun adjustStock(productId: Long, delta: Int, reason: String = "MANUAL_ADJUSTMENT", note: String = "") =
-        viewModelScope.launch {
-            if (!adminSecurity.checkSessionValid()) {
-                _uiEvents.emit(UiEvent.ShowMessage("স্টক পরিবর্তন করতে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
-                return@launch
-            }
-            adminSecurity.recordActivity()
-            repository.adjustProductStock(productId, delta, reason, note.ifBlank { "স্টক আপডেট" })
-                .onSuccess { newStock ->
-                    _uiEvents.emit(UiEvent.ShowMessage("স্টক আপডেট হয়েছে (বর্তমান: $newStock)"))
-                }
-                .onFailure { e ->
-                    _uiEvents.emit(UiEvent.ShowMessage(e.message ?: "স্টক আপডেট ব্যর্থ", isError = true))
-                }
+    fun adjustStock(
+        productId: Long,
+        delta: Int,
+        reason: String = "MANUAL_ADJUSTMENT",
+        note: String = "",
+        revokeAfter: Boolean = false
+    ) = viewModelScope.launch {
+        if (!checkAdminSession()) {
+            _uiEvents.emit(UiEvent.ShowMessage("স্টক পরিবর্তন করতে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
+            return@launch
         }
+        adminSecurity.recordActivity()
+        repository.adjustProductStock(productId, delta, reason, note.ifBlank { "স্টক আপডেট" })
+            .onSuccess { newStock ->
+                if (revokeAfter) lockAdmin()
+                _uiEvents.emit(UiEvent.ShowMessage("স্টক আপডেট হয়েছে (বর্তমান: $newStock)"))
+            }
+            .onFailure { e ->
+                _uiEvents.emit(UiEvent.ShowMessage(e.message ?: "স্টক আপডেট ব্যর্থ", isError = true))
+            }
+    }
 
     // --- Admin Controls: Quotes, Route Overrides, SR Management ---
 
     fun saveQuote(quote: MotivationalQuoteEntity) = viewModelScope.launch {
-        if (!adminSecurity.checkSessionValid()) {
+        if (!checkAdminSession()) {
             _uiEvents.emit(UiEvent.ShowMessage("উক্তি সম্পাদনা করতে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
             return@launch
         }
@@ -449,7 +505,7 @@ class SodoyViewModel(
     }
 
     fun deleteQuote(quote: MotivationalQuoteEntity) = viewModelScope.launch {
-        if (!adminSecurity.checkSessionValid()) {
+        if (!checkAdminSession()) {
             _uiEvents.emit(UiEvent.ShowMessage("উক্তি মুছতে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
             return@launch
         }
@@ -464,7 +520,7 @@ class SodoyViewModel(
     }
 
     fun setQuoteDisplayMode(mode: QuoteDisplayMode) = viewModelScope.launch {
-        if (!adminSecurity.checkSessionValid()) {
+        if (!checkAdminSession()) {
             _uiEvents.emit(UiEvent.ShowMessage("সেটিংস পরিবর্তনে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
             return@launch
         }
@@ -479,7 +535,7 @@ class SodoyViewModel(
         isHoliday: Boolean,
         note: String
     ) = viewModelScope.launch {
-        if (!adminSecurity.checkSessionValid()) {
+        if (!checkAdminSession()) {
             _uiEvents.emit(UiEvent.ShowMessage("রুট শিডিউল পরিবর্তনে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
             return@launch
         }
@@ -497,7 +553,7 @@ class SodoyViewModel(
     }
 
     fun clearRouteOverride(dateEpochDay: Long) = viewModelScope.launch {
-        if (!adminSecurity.checkSessionValid()) {
+        if (!checkAdminSession()) {
             _uiEvents.emit(UiEvent.ShowMessage("রুট শিডিউল মুছতে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
             return@launch
         }
@@ -507,7 +563,7 @@ class SodoyViewModel(
     }
 
     fun saveSalesRep(rep: SalesRepEntity) = viewModelScope.launch {
-        if (!adminSecurity.checkSessionValid()) {
+        if (!checkAdminSession()) {
             _uiEvents.emit(UiEvent.ShowMessage("টিম/SR তথ্য পরিবর্তনে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
             return@launch
         }
@@ -522,7 +578,7 @@ class SodoyViewModel(
     }
 
     fun setActiveSalesRep(rep: SalesRepEntity) = viewModelScope.launch {
-        if (!adminSecurity.checkSessionValid()) {
+        if (!checkAdminSession()) {
             _uiEvents.emit(UiEvent.ShowMessage("সক্রিয় SR পরিবর্তনে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
             return@launch
         }
@@ -532,7 +588,7 @@ class SodoyViewModel(
     }
 
     fun deleteSalesRep(rep: SalesRepEntity) = viewModelScope.launch {
-        if (!adminSecurity.checkSessionValid()) {
+        if (!checkAdminSession()) {
             _uiEvents.emit(UiEvent.ShowMessage("SR মুছতে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
             return@launch
         }
@@ -547,7 +603,7 @@ class SodoyViewModel(
     }
 
     fun updateDailyTarget(target: Double) = viewModelScope.launch {
-        if (!adminSecurity.checkSessionValid()) {
+        if (!checkAdminSession()) {
             _uiEvents.emit(UiEvent.ShowMessage("টার্গেট পরিবর্তনে অ্যাডমিন পাসওয়ার্ড প্রয়োজন", isError = true))
             return@launch
         }
@@ -646,7 +702,7 @@ class SodoyViewModel(
         onSuccess: (OrderWithDetails) -> Unit
     ) = viewModelScope.launch {
         val repCanEdit = activeSalesRep.value?.canEditOrders ?: true
-        if (!repCanEdit && !adminSecurity.checkSessionValid()) {
+        if (!repCanEdit && !checkAdminSession()) {
             _uiEvents.emit(UiEvent.ShowMessage("বর্তমান SR-এর অর্ডার এডিট করার অনুমতি নেই — অ্যাডমিন আনলক করুন", isError = true))
             return@launch
         }
@@ -705,7 +761,7 @@ class SodoyViewModel(
 
     fun generateDailyReportPdf(report: DailyReport) = viewModelScope.launch {
         val repCanExport = activeSalesRep.value?.canExportReports ?: true
-        if (!repCanExport && !adminSecurity.checkSessionValid()) {
+        if (!repCanExport && !checkAdminSession()) {
             _uiEvents.emit(UiEvent.ShowMessage("রিপোর্ট PDF এক্সপোর্ট করতে অ্যাডমিন অনুমতি প্রয়োজন", isError = true))
             return@launch
         }
@@ -725,7 +781,7 @@ class SodoyViewModel(
 
     fun generatePeriodReportPdf(report: PeriodSalesReport, dimension: String) = viewModelScope.launch {
         val repCanExport = activeSalesRep.value?.canExportReports ?: true
-        if (!repCanExport && !adminSecurity.checkSessionValid()) {
+        if (!repCanExport && !checkAdminSession()) {
             _uiEvents.emit(UiEvent.ShowMessage("রিপোর্ট PDF এক্সপোর্ট করতে অ্যাডমিন অনুমতি প্রয়োজন", isError = true))
             return@launch
         }
@@ -743,7 +799,7 @@ class SodoyViewModel(
 
     fun generateRouteReportPdf(report: RouteReport) = viewModelScope.launch {
         val repCanExport = activeSalesRep.value?.canExportReports ?: true
-        if (!repCanExport && !adminSecurity.checkSessionValid()) {
+        if (!repCanExport && !checkAdminSession()) {
             _uiEvents.emit(UiEvent.ShowMessage("রুট PDF এক্সপোর্ট করতে অ্যাডমিন অনুমতি প্রয়োজন", isError = true))
             return@launch
         }
@@ -791,8 +847,15 @@ class SodoyViewModel(
             }
     }
 
-    fun sharePdf(uri: Uri) = pdfGenerator.sharePdf(uri)
-    fun openPdf(uri: Uri) = pdfGenerator.openPdf(uri)
+    fun sharePdf(uri: Uri) {
+        adminSecurity.beginExternalFlow()
+        pdfGenerator.sharePdf(uri)
+    }
+
+    fun openPdf(uri: Uri) {
+        adminSecurity.beginExternalFlow()
+        pdfGenerator.openPdf(uri)
+    }
 
     // --- Reports & Search ---
 
@@ -906,6 +969,19 @@ class SodoyViewModel(
     }
 
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
+            return SodoyViewModel(
+                repository = container.repository,
+                prefs = container.userPreferences,
+                imageStorage = container.imageStorageManager,
+                pdfGenerator = container.pdfGenerator,
+                backupManager = container.backupManager,
+                adminSecurity = container.adminSecurityManager,
+                savedStateHandle = extras.createSavedStateHandle()
+            ) as T
+        }
+
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             return SodoyViewModel(

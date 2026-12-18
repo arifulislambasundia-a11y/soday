@@ -189,7 +189,7 @@ fun LocalImageThumbnail(
     onClick: (() -> Unit)? = null
 ) {
     val file = remember(imagePath) {
-        imagePath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+        imagePath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
     }
     Box(
         modifier = modifier

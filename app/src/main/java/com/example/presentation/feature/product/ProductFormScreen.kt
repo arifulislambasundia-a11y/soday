@@ -90,28 +90,30 @@ fun ProductFormScreen(
     defaultDiscount: Double,
     viewModel: SodoyViewModel,
     onBack: () -> Unit,
-    onSaved: (Long) -> Unit
+    onSaved: (Long) -> Unit,
+    lockOnExit: Boolean = true
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val adminUnlocked by viewModel.adminUnlocked.collectAsStateWithLifecycle()
+    val isImagePickerInProgress by viewModel.isImagePickerInProgress.collectAsStateWithLifecycle()
     val isEdit = productId != null && productId > 0 && existingProduct != null
 
+    fun exitForm() {
+        if (lockOnExit) {
+            viewModel.endProtectedEditSession()
+        }
+        onBack()
+    }
+
     LaunchedEffect(Unit) {
-        viewModel.adminSecurity.checkSessionValid()
+        viewModel.checkAdminSession()
     }
 
-    BackHandler { onBack() }
+    BackHandler { exitForm() }
 
-    if (!adminUnlocked) {
-        AdminProductLockGate(
-            isEdit = productId != null && productId > 0,
-            onVerify = { input -> viewModel.verifyAdminPassword(input) },
-            onBack = onBack
-        )
-        return
-    }
-
+    // Hoisted ABOVE lock gate so form inputs and ActivityResultLaunchers stay registered & intact
+    // across Gallery/Camera external activities and state restoration.
     var initializedForId by rememberSaveable { mutableStateOf<Long?>(null) }
     var name by rememberSaveable { mutableStateOf("") }
     var sku by rememberSaveable { mutableStateOf("") }
@@ -165,7 +167,6 @@ fun ProductFormScreen(
             if (bmp != null) {
                 editableBitmapForCrop = bmp
             } else {
-                // Direct permanent copy fallback if editable decode fails
                 isProcessingImage = true
                 val saved = viewModel.compressPickedImage(uri, isProduct = true, oldPath = imagePath)
                 isProcessingImage = false
@@ -203,15 +204,22 @@ fun ProductFormScreen(
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri -> handlePickedUriForCrop(uri) }
+    ) { uri ->
+        viewModel.endExternalPickerSession()
+        handlePickedUriForCrop(uri)
+    }
 
     val documentImageLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
-    ) { uri -> handlePickedUriForCrop(uri) }
+    ) { uri ->
+        viewModel.endExternalPickerSession()
+        handlePickedUriForCrop(uri)
+    }
 
     val systemCameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
+        viewModel.endExternalPickerSession()
         val path = cameraTempPath
         if (success && !path.isNullOrBlank()) {
             handleCapturedFileForCrop(File(path))
@@ -222,13 +230,18 @@ fun ProductFormScreen(
         val tempFile = viewModel.imageStorage.createTempCameraFile()
         cameraTempPath = tempFile.absolutePath
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", tempFile)
+        viewModel.beginExternalPickerSession()
         runCatching { systemCameraLauncher.launch(uri) }
-            .onFailure { viewModel.emitMessage("ক্যামেরা অ্যাপ খোলা যায়নি", isError = true) }
+            .onFailure {
+                viewModel.endExternalPickerSession()
+                viewModel.emitMessage("ক্যামেরা অ্যাপ খোলা যায়নি", isError = true)
+            }
     }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
+        viewModel.endExternalPickerSession()
         if (granted) {
             val file = viewModel.imageStorage.createTempCameraFile()
             cameraTempPath = file.absolutePath
@@ -238,12 +251,52 @@ fun ProductFormScreen(
         }
     }
 
+    if (!adminUnlocked) {
+        AdminProductLockGate(
+            isEdit = productId != null && productId > 0,
+            onVerify = { input -> viewModel.verifyAdminPassword(input) },
+            onBack = { exitForm() }
+        )
+        return
+    }
+
+    if (productId != null && productId > 0 && existingProduct == null) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { Text("পণ্য এডিট করুন") },
+                    navigationIcon = {
+                        IconButton(onClick = { exitForm() }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "ফিরে যান")
+                        }
+                    }
+                )
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator()
+                    Text("পণ্যের তথ্য লোড হচ্ছে...")
+                }
+            }
+        }
+        return
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(if (isEdit) "পণ্য এডিট করুন" else "নতুন পণ্য যোগ করুন") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { exitForm() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "ফিরে যান")
                     }
                 },
@@ -305,7 +358,7 @@ fun ProductFormScreen(
                                     { showZoomDialog = true }
                                 } else null
                             )
-                            if (isProcessingImage) {
+                            if (isProcessingImage || isImagePickerInProgress) {
                                 CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
                             }
                         }
@@ -319,12 +372,17 @@ fun ProductFormScreen(
                             ) {
                                 OutlinedButton(
                                     onClick = {
+                                        viewModel.beginExternalPickerSession()
                                         runCatching {
                                             photoPickerLauncher.launch(
                                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                             )
                                         }.onFailure {
-                                            documentImageLauncher.launch(arrayOf("image/*"))
+                                            runCatching { documentImageLauncher.launch(arrayOf("image/*")) }
+                                                .onFailure {
+                                                    viewModel.endExternalPickerSession()
+                                                    viewModel.emitMessage("গ্যালারি খোলা যায়নি", isError = true)
+                                                }
                                         }
                                     },
                                     modifier = Modifier.testTag("product_pick_gallery_button")
@@ -334,8 +392,12 @@ fun ProductFormScreen(
                                 }
                                 OutlinedButton(
                                     onClick = {
+                                        viewModel.beginExternalPickerSession()
                                         runCatching { documentImageLauncher.launch(arrayOf("image/*")) }
-                                            .onFailure { viewModel.emitMessage("ফাইল পিকার খোলা যায়নি", isError = true) }
+                                            .onFailure {
+                                                viewModel.endExternalPickerSession()
+                                                viewModel.emitMessage("ফাইল পিকার খোলা যায়নি", isError = true)
+                                            }
                                     },
                                     modifier = Modifier.testTag("product_pick_file_button")
                                 ) {
@@ -353,6 +415,7 @@ fun ProductFormScreen(
                                             cameraTempPath = file.absolutePath
                                             showCameraDialog = true
                                         } else {
+                                            viewModel.beginExternalPickerSession()
                                             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                                         }
                                     },
@@ -458,7 +521,7 @@ fun ProductFormScreen(
                     val profit = sellP - buyP
                     val marginPct = (profit / sellP) * 100.0
                     Text(
-                        text = "প্রতি ইউনিট লাভ: ${FormatUtils.formatMoney(profit)} (${String.format("%.1f", marginPct)}% মার্জিন)",
+                        text = "প্রতি ইউনিট লাভ: ${FormatUtils.formatMoney(profit)} (${String.format(java.util.Locale.US, "%.1f", marginPct)}% মার্জিন)",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = if (profit >= 0) SuccessGreen else DueRed
@@ -589,7 +652,12 @@ fun ProductFormScreen(
                                     imagePath = imagePath,
                                     isActive = isActive
                                 )
-                                viewModel.saveProduct(entity, onSaved)
+                                viewModel.saveProduct(entity) { savedId ->
+                                    if (lockOnExit) {
+                                        viewModel.endProtectedEditSession()
+                                    }
+                                    onSaved(savedId)
+                                }
                             }
                         }
                     },
@@ -611,7 +679,6 @@ fun ProductFormScreen(
             bitmap = bmp,
             onDismiss = {
                 editableBitmapForCrop = null
-                bmp.recycle()
             },
             onConfirm = { cropSquare, zoom, offsetX, offsetY, rotationDegrees, maxDim ->
                 scope.launch {
@@ -629,7 +696,6 @@ fun ProductFormScreen(
                     )
                     isProcessingImage = false
                     editableBitmapForCrop = null
-                    bmp.recycle()
                     if (saved != null) {
                         imagePath = saved
                         viewModel.emitMessage("ছবি স্থায়ীভাবে সংরক্ষিত হয়েছে")
@@ -678,7 +744,12 @@ fun ProductFormScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     onClick = {
                         showDeleteConfirm = false
-                        viewModel.deleteProduct(existingProduct) { onBack() }
+                        viewModel.deleteProduct(existingProduct) {
+                            if (lockOnExit) {
+                                viewModel.endProtectedEditSession()
+                            }
+                            onBack()
+                        }
                     }
                 ) { Text("মুছুন") }
             },

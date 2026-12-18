@@ -53,21 +53,27 @@ class ImageStorageManager(private val context: Context) {
         maxOutputDim: Int = 800,
         oldImagePath: String? = null
     ): String? = withContext(Dispatchers.IO) {
+        if (sourceBitmap.isRecycled || sourceBitmap.width <= 0 || sourceBitmap.height <= 0) {
+            return@withContext null
+        }
+        var workingSource: Bitmap = sourceBitmap
         var rotated: Bitmap? = null
         var cropped: Bitmap? = null
         var resized: Bitmap? = null
+        var outputFile: File? = null
         try {
+            workingSource = ensureSoftwareArgb8888(sourceBitmap)
             val safeRot = ((rotationDegrees % 360) + 360) % 360
             rotated = if (safeRot == 0) {
-                sourceBitmap
+                workingSource
             } else {
                 val matrix = Matrix().apply { postRotate(safeRot.toFloat()) }
                 Bitmap.createBitmap(
-                    sourceBitmap,
+                    workingSource,
                     0,
                     0,
-                    sourceBitmap.width,
-                    sourceBitmap.height,
+                    workingSource.width,
+                    workingSource.height,
                     matrix,
                     true
                 )
@@ -88,8 +94,8 @@ class ImageStorageManager(private val context: Context) {
                 baseCropH = srcH
             }
 
-            val cropW = (baseCropW / safeZoom).roundToInt().coerceIn(32, srcW)
-            val cropH = (baseCropH / safeZoom).roundToInt().coerceIn(32, srcH)
+            val cropW = (baseCropW / safeZoom).roundToInt().coerceIn(32.coerceAtMost(srcW), srcW)
+            val cropH = (baseCropH / safeZoom).roundToInt().coerceIn(32.coerceAtMost(srcH), srcH)
 
             val maxSlackX = ((srcW - cropW) / 2f).coerceAtLeast(0f)
             val maxSlackY = ((srcH - cropH) / 2f).coerceAtLeast(0f)
@@ -118,29 +124,43 @@ class ImageStorageManager(private val context: Context) {
             }
 
             val targetDir = if (isProduct) productImagesDir else shopImagesDir
-            val outputFile = File(
+            val created = File(
                 targetDir,
                 "img_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.jpg"
             )
-            FileOutputStream(outputFile).use { out ->
-                resized.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            outputFile = created
+            FileOutputStream(created).use { out ->
+                val ok = resized.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                if (!ok) {
+                    throw IllegalStateException("JPEG compression failed")
+                }
+                out.flush()
             }
 
-            if (!oldImagePath.isNullOrBlank() && oldImagePath != outputFile.absolutePath) {
+            if (!created.exists() || created.length() == 0L) {
+                runCatching { created.delete() }
+                return@withContext null
+            }
+
+            if (!oldImagePath.isNullOrBlank() && oldImagePath != created.absolutePath) {
                 deleteImageFile(oldImagePath)
             }
-            outputFile.absolutePath
-        } catch (_: Exception) {
+            created.absolutePath
+        } catch (_: Throwable) {
+            outputFile?.let { f -> runCatching { if (f.exists()) f.delete() } }
             null
         } finally {
-            if (resized != null && resized !== cropped && resized !== rotated && resized !== sourceBitmap) {
+            if (resized != null && resized !== cropped && resized !== rotated && resized !== workingSource && resized !== sourceBitmap) {
                 resized.recycle()
             }
-            if (cropped != null && cropped !== rotated && cropped !== sourceBitmap) {
+            if (cropped != null && cropped !== rotated && cropped !== workingSource && cropped !== sourceBitmap) {
                 cropped.recycle()
             }
-            if (rotated != null && rotated !== sourceBitmap) {
+            if (rotated != null && rotated !== workingSource && rotated !== sourceBitmap) {
                 rotated.recycle()
+            }
+            if (workingSource !== sourceBitmap) {
+                workingSource.recycle()
             }
         }
     }
@@ -150,24 +170,33 @@ class ImageStorageManager(private val context: Context) {
         isProduct: Boolean,
         oldImagePath: String? = null
     ): String? = withContext(Dispatchers.IO) {
+        var outputFile: File? = null
         try {
             if (!sourceFile.exists() || sourceFile.length() == 0L) return@withContext null
             val targetDir = if (isProduct) productImagesDir else shopImagesDir
             val bitmap = decodeAndScaleFile(sourceFile, maxDimension = 800) ?: return@withContext null
-            val outputFile = File(
+            val created = File(
                 targetDir,
                 "img_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.jpg"
             )
-            FileOutputStream(outputFile).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 82, out)
+            outputFile = created
+            FileOutputStream(created).use { out ->
+                val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                if (!ok) throw IllegalStateException("JPEG compression failed")
+                out.flush()
             }
             bitmap.recycle()
+            if (!created.exists() || created.length() == 0L) {
+                runCatching { created.delete() }
+                return@withContext null
+            }
             runCatching { sourceFile.delete() }
-            if (!oldImagePath.isNullOrBlank() && oldImagePath != outputFile.absolutePath) {
+            if (!oldImagePath.isNullOrBlank() && oldImagePath != created.absolutePath) {
                 deleteImageFile(oldImagePath)
             }
-            outputFile.absolutePath
-        } catch (_: Exception) {
+            created.absolutePath
+        } catch (_: Throwable) {
+            outputFile?.let { f -> runCatching { if (f.exists()) f.delete() } }
             null
         }
     }
@@ -177,83 +206,131 @@ class ImageStorageManager(private val context: Context) {
         targetDir: File,
         oldImagePath: String?
     ): String? = withContext(Dispatchers.IO) {
+        var outputFile: File? = null
         try {
             val bitmap = decodeAndScaleUri(sourceUri, maxDimension = 800) ?: return@withContext null
-            val outputFile = File(
+            val created = File(
                 targetDir,
                 "img_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.jpg"
             )
-            FileOutputStream(outputFile).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 82, out)
+            outputFile = created
+            FileOutputStream(created).use { out ->
+                val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                if (!ok) throw IllegalStateException("JPEG compression failed")
+                out.flush()
             }
             bitmap.recycle()
-
-            if (!oldImagePath.isNullOrBlank() && oldImagePath != outputFile.absolutePath) {
+            if (!created.exists() || created.length() == 0L) {
+                runCatching { created.delete() }
+                return@withContext null
+            }
+            if (!oldImagePath.isNullOrBlank() && oldImagePath != created.absolutePath) {
                 deleteImageFile(oldImagePath)
             }
-            outputFile.absolutePath
-        } catch (_: Exception) {
+            created.absolutePath
+        } catch (_: Throwable) {
+            outputFile?.let { f -> runCatching { if (f.exists()) f.delete() } }
             null
         }
     }
 
+    /**
+     * Always copies stream via ContentResolver into a private temporary file first when possible
+     * (prevents Android 11 / OEM Gallery ContentProvider failures, single-read stream exhaustion,
+     * and preserves exact bytes for both ImageDecoder and BitmapFactory + EXIF fallback).
+     */
     private fun decodeAndScaleUri(sourceUri: Uri, maxDimension: Int = 800): Bitmap? {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val decoded = runCatching {
-                val source = ImageDecoder.createSource(context.contentResolver, sourceUri)
-                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    val maxDim = maxOf(info.size.width, info.size.height)
-                    if (maxDim > maxDimension) {
-                        val ratio = maxDimension.toFloat() / maxDim.toFloat()
-                        decoder.setTargetSize(
-                            (info.size.width * ratio).toInt().coerceAtLeast(1),
-                            (info.size.height * ratio).toInt().coerceAtLeast(1)
-                        )
-                    }
-                }
-            }.getOrNull()
-            if (decoded != null) return decoded
-        }
-
-        val tempFile = File(context.cacheDir, "tmp_img_${System.currentTimeMillis()}.jpg")
+        val tempFile = File(
+            context.cacheDir,
+            "tmp_img_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}.tmp"
+        )
         return try {
-            val copied = context.contentResolver.openInputStream(sourceUri)?.use { input ->
-                FileOutputStream(tempFile).use { output ->
-                    input.copyTo(output)
-                }
-                true
-            } ?: false
-            if (!copied || !tempFile.exists() || tempFile.length() == 0L) return null
-            decodeAndScaleFile(tempFile, maxDimension)
+            val copied = runCatching {
+                context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        input.copyTo(output)
+                        output.flush()
+                    }
+                    tempFile.exists() && tempFile.length() > 0L
+                } ?: false
+            }.getOrDefault(false)
+
+            if (copied) {
+                val fromFile = decodeAndScaleFile(tempFile, maxDimension)
+                if (fromFile != null) return fromFile
+            }
+
+            // Secondary attempt directly via ContentResolver ImageDecoder if stream copy wasn't seekable
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val decoded = runCatching {
+                    val source = ImageDecoder.createSource(context.contentResolver, sourceUri)
+                    ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                        val w = info.size.width
+                        val h = info.size.height
+                        val maxDim = maxOf(w, h)
+                        if (w > 0 && h > 0 && maxDim > maxDimension) {
+                            val ratio = maxDimension.toFloat() / maxDim.toFloat()
+                            decoder.setTargetSize(
+                                (w * ratio).toInt().coerceAtLeast(1),
+                                (h * ratio).toInt().coerceAtLeast(1)
+                            )
+                        }
+                    }
+                }.getOrNull()
+                if (decoded != null) return ensureSoftwareArgb8888(decoded)
+            }
+            null
+        } catch (_: Throwable) {
+            null
         } finally {
-            runCatching { tempFile.delete() }
+            runCatching { if (tempFile.exists()) tempFile.delete() }
         }
     }
 
     private fun decodeAndScaleFile(file: File, maxDimension: Int = 800): Bitmap? {
+        if (!file.exists() || file.length() == 0L) return null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val decoded = runCatching {
                 val source = ImageDecoder.createSource(file)
                 ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    val maxDim = maxOf(info.size.width, info.size.height)
-                    if (maxDim > maxDimension) {
+                    val w = info.size.width
+                    val h = info.size.height
+                    val maxDim = maxOf(w, h)
+                    if (w > 0 && h > 0 && maxDim > maxDimension) {
                         val ratio = maxDimension.toFloat() / maxDim.toFloat()
                         decoder.setTargetSize(
-                            (info.size.width * ratio).toInt().coerceAtLeast(1),
-                            (info.size.height * ratio).toInt().coerceAtLeast(1)
+                            (w * ratio).toInt().coerceAtLeast(1),
+                            (h * ratio).toInt().coerceAtLeast(1)
                         )
                     }
                 }
             }.getOrNull()
-            if (decoded != null) return decoded
+            if (decoded != null) {
+                val safe = ensureSoftwareArgb8888(decoded)
+                if (safe !== decoded) decoded.recycle()
+                return safe
+            }
         }
 
         val sampled = decodeSampledBitmapFromFile(file.absolutePath, maxDimension, maxDimension) ?: return null
         val rotated = applyExifRotation(sampled, file.absolutePath)
-        if (rotated != sampled) sampled.recycle()
-        return rotated
+        if (rotated !== sampled) sampled.recycle()
+        val safe = ensureSoftwareArgb8888(rotated)
+        if (safe !== rotated) rotated.recycle()
+        return safe
+    }
+
+    private fun ensureSoftwareArgb8888(bitmap: Bitmap): Bitmap {
+        val isHardware = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            bitmap.config == Bitmap.Config.HARDWARE
+        if (!isHardware && bitmap.config == Bitmap.Config.ARGB_8888) {
+            return bitmap
+        }
+        return runCatching {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: bitmap
+        }.getOrDefault(bitmap)
     }
 
     fun deleteImageFile(path: String?) {
@@ -291,6 +368,7 @@ class ImageStorageManager(private val context: Context) {
         if (options.outWidth <= 0 || options.outHeight <= 0) return null
         options.inSampleSize = calculateInSampleSize(options, reqWidth, reqHeight)
         options.inJustDecodeBounds = false
+        options.inPreferredConfig = Bitmap.Config.ARGB_8888
         val sampled = BitmapFactory.decodeFile(path, options) ?: return null
         val maxDim = maxOf(sampled.width, sampled.height)
         if (maxDim <= reqWidth) return sampled
@@ -298,7 +376,7 @@ class ImageStorageManager(private val context: Context) {
         val targetW = (sampled.width * ratio).toInt().coerceAtLeast(1)
         val targetH = (sampled.height * ratio).toInt().coerceAtLeast(1)
         val scaled = Bitmap.createScaledBitmap(sampled, targetW, targetH, true)
-        if (scaled != sampled) sampled.recycle()
+        if (scaled !== sampled) sampled.recycle()
         return scaled
     }
 
@@ -333,7 +411,7 @@ class ImageStorageManager(private val context: Context) {
                 val matrix = Matrix().apply { postRotate(angle) }
                 Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             bitmap
         }
     }

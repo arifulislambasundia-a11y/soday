@@ -430,7 +430,10 @@ fun ProductsScreen(
                 onUpdateProductPrice(prod.id, newPrice, newDiscount)
                 quickPriceEditProduct = null
             },
-            onDismiss = { quickPriceEditProduct = null }
+            onDismiss = {
+                quickPriceEditProduct = null
+                onLockAdmin()
+            }
         )
     }
 
@@ -464,7 +467,10 @@ fun ProductsScreen(
                 onAdjustStock(prod.id, delta, note)
                 stockDialogProduct = null
             },
-            onDismiss = { stockDialogProduct = null }
+            onDismiss = {
+                stockDialogProduct = null
+                onLockAdmin()
+            }
         )
     }
 

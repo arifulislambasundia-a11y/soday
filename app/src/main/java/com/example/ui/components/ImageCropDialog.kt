@@ -183,7 +183,7 @@ fun ImageCropDialog(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "জুম: ${String.format("%.1f", zoom)}x (টেনে অবস্থান ঠিক করুন)",
+                            text = "জুম: ${String.format(java.util.Locale.US, "%.1f", zoom)}x (টেনে অবস্থান ঠিক করুন)",
                             style = MaterialTheme.typography.labelMedium
                         )
                         Text(

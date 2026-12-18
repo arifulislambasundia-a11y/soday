@@ -38,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,11 +72,39 @@ fun AdminPanelScreen(
     onOpenRouteReport: () -> Unit,
     onOpenAdvancedReports: () -> Unit = {}
 ) {
-    LaunchedEffect(Unit) {
-        viewModel.adminSecurity.checkSessionValid()
+    fun exitPanel() {
+        viewModel.endProtectedEditSession()
+        onBack()
     }
 
-    BackHandler { onBack() }
+    LaunchedEffect(Unit) {
+        viewModel.checkAdminSession()
+    }
+
+    BackHandler { exitPanel() }
+
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var pendingRestoreUri by remember { mutableStateOf<Uri?>(null) }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        viewModel.endExternalPickerSession()
+        if (uri != null) {
+            viewModel.touchAdminSession()
+            viewModel.exportBackup(uri)
+        }
+    }
+
+    val restoreBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        viewModel.endExternalPickerSession()
+        if (uri != null) {
+            viewModel.touchAdminSession()
+            pendingRestoreUri = uri
+        }
+    }
 
     if (!isUnlocked) {
         AdminPasswordLockGate(
@@ -89,27 +118,6 @@ fun AdminPanelScreen(
     val routeOverrides by viewModel.routeOverrides.collectAsStateWithLifecycle()
     val salesReps by viewModel.salesReps.collectAsStateWithLifecycle()
     val quotes by viewModel.quotes.collectAsStateWithLifecycle()
-
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var pendingRestoreUri by remember { mutableStateOf<Uri?>(null) }
-
-    val exportBackupLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/zip")
-    ) { uri ->
-        if (uri != null) {
-            viewModel.touchAdminSession()
-            viewModel.exportBackup(uri)
-        }
-    }
-
-    val restoreBackupLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.touchAdminSession()
-            pendingRestoreUri = uri
-        }
-    }
 
     val tabs = listOf(
         "পণ্য",
@@ -125,7 +133,7 @@ fun AdminPanelScreen(
             TopAppBar(
                 title = { Text("অ্যাডমিন প্যানেল") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { exitPanel() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "ফিরে যান")
                     }
                 },
@@ -282,12 +290,18 @@ fun AdminPanelScreen(
                     5 -> AdminBackupSettingsTab(
                         settings = businessSettings,
                         onExportBackup = {
+                            viewModel.beginExternalPickerSession()
                             viewModel.touchAdminSession()
-                            exportBackupLauncher.launch("Sodoy_Backup_${FormatUtils.formatFileDate()}.zip")
+                            runCatching {
+                                exportBackupLauncher.launch("Sodoy_Backup_${FormatUtils.formatFileDate()}.zip")
+                            }.onFailure { viewModel.endExternalPickerSession() }
                         },
                         onRestoreBackup = {
+                            viewModel.beginExternalPickerSession()
                             viewModel.touchAdminSession()
-                            restoreBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                            runCatching {
+                                restoreBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                            }.onFailure { viewModel.endExternalPickerSession() }
                         },
                         onSaveSettings = { updated ->
                             viewModel.touchAdminSession()

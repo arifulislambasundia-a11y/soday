@@ -131,12 +131,12 @@ fun SodoyApp(viewModel: SodoyViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
     var latestPdf by remember { mutableStateOf<GeneratedPdfResult?>(null) }
 
-    // Auto-lock Admin Panel when app goes to background or restarts
+    // Check Admin session expiration safely on foreground resume (never lock during Gallery/Camera/Pickers)
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                viewModel.lockAdmin()
+            if (event == Lifecycle.Event.ON_START) {
+                viewModel.checkAdminSession()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -152,6 +152,8 @@ fun SodoyApp(viewModel: SodoyViewModel) {
         }
     }
 
+    val navController = rememberNavController()
+
     SodoyTheme(themeMode = themeMode) {
         when (onboardingCompleted) {
             null -> {
@@ -162,7 +164,6 @@ fun SodoyApp(viewModel: SodoyViewModel) {
                 OnboardingScreen(onFinish = { viewModel.completeOnboarding() })
             }
             true -> {
-                val navController = rememberNavController()
                 val backStackEntry by navController.currentBackStackEntryAsState()
                 val currentDestination = backStackEntry?.destination?.route
                 val isMainTab = MAIN_TABS.any { it.route == currentDestination }
@@ -310,13 +311,13 @@ fun SodoyApp(viewModel: SodoyViewModel) {
                                         isAdminUnlocked = adminUnlocked,
                                         onVerifyAdminPassword = { viewModel.verifyAdminPassword(it) },
                                         onLockAdmin = { viewModel.lockAdmin() },
-                                        onAddProduct = { navController.navigate(SodoyRoutes.productForm()) },
-                                        onEditProduct = { id -> navController.navigate(SodoyRoutes.productForm(id)) },
+                                        onAddProduct = { navController.navigate(SodoyRoutes.productForm(lockOnExit = true)) },
+                                        onEditProduct = { id -> navController.navigate(SodoyRoutes.productForm(id, lockOnExit = true)) },
                                         onUpdateProductPrice = { prodId, newPrice, newDiscount ->
-                                            viewModel.updateProductPrice(prodId, newPrice, newDiscount)
+                                            viewModel.updateProductPrice(prodId, newPrice, newDiscount, revokeAfter = true)
                                         },
                                         onAdjustStock = { prodId, delta, note ->
-                                            viewModel.adjustStock(prodId, delta, note = note)
+                                            viewModel.adjustStock(prodId, delta, note = note, revokeAfter = true)
                                         }
                                     )
                                 }
@@ -376,14 +377,19 @@ fun SodoyApp(viewModel: SodoyViewModel) {
 
                                 composable(
                                     route = SodoyRoutes.PRODUCT_FORM,
-                                    arguments = listOf(navArgument("productId") { type = NavType.LongType; defaultValue = -1L })
+                                    arguments = listOf(
+                                        navArgument("productId") { type = NavType.LongType; defaultValue = -1L },
+                                        navArgument("lockOnExit") { type = NavType.BoolType; defaultValue = true }
+                                    )
                                 ) { entry ->
                                     val productId = entry.arguments?.getLong("productId")?.takeIf { it > 0 }
+                                    val lockOnExit = entry.arguments?.getBoolean("lockOnExit") ?: true
                                     val existing = products.firstOrNull { it.id == productId }
                                     ProductFormScreen(
                                         productId = productId,
                                         existingProduct = existing,
                                         defaultDiscount = businessSettings.defaultDiscountPercent,
+                                        lockOnExit = lockOnExit,
                                         viewModel = viewModel,
                                         onBack = { navController.popBackStack() },
                                         onSaved = { navController.popBackStack() }
@@ -482,7 +488,7 @@ fun SodoyApp(viewModel: SodoyViewModel) {
                                         viewModel = viewModel,
                                         onBack = { navController.popBackStack() },
                                         onShopClick = { sid -> navController.navigate(SodoyRoutes.shopDetail(sid)) },
-                                        onProductClick = { pid -> navController.navigate(SodoyRoutes.productForm(pid)) },
+                                        onProductClick = { pid -> navController.navigate(SodoyRoutes.productForm(pid, lockOnExit = true)) },
                                         onOrderClick = { oid -> navController.navigate(SodoyRoutes.orderDetail(oid)) }
                                     )
                                 }
@@ -495,8 +501,8 @@ fun SodoyApp(viewModel: SodoyViewModel) {
                                         businessSettings = businessSettings,
                                         viewModel = viewModel,
                                         onBack = { navController.popBackStack() },
-                                        onAddProduct = { navController.navigate(SodoyRoutes.productForm()) },
-                                        onEditProduct = { pid -> navController.navigate(SodoyRoutes.productForm(pid)) },
+                                        onAddProduct = { navController.navigate(SodoyRoutes.productForm(lockOnExit = false)) },
+                                        onEditProduct = { pid -> navController.navigate(SodoyRoutes.productForm(pid, lockOnExit = false)) },
                                         onAddShop = { navController.navigate(SodoyRoutes.shopForm()) },
                                         onEditShop = { sid -> navController.navigate(SodoyRoutes.shopForm(sid)) },
                                         onOpenDailyReport = { navController.navigate(SodoyRoutes.DAILY_REPORT) },
